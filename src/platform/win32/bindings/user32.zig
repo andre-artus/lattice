@@ -119,6 +119,9 @@ pub const WM_MOUSELEAVE = 0x02A3;
 pub const WM_IME_SETCONTEXT = 0x0281;
 pub const WM_IME_CHAR = 0x0286;
 pub const WM_DPICHANGED = 0x02E0;
+pub const WM_SIZING = 0x0214;
+pub const WM_ENTERSIZEMOVE = 0x0231;
+pub const WM_EXITSIZEMOVE = 0x0232;
 
 pub const SIZE_MINIMIZED = 1;
 pub const WHEEL_DELTA = 120;

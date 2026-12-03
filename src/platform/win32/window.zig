@@ -43,6 +43,12 @@ pub const Window = struct {
     composing: bool = false,
     /// The caret in client DIPs, for placing the IME's candidate window.
     ime_caret: Rect = .{},
+    /// The user is dragging or resizing the window (between WM_ENTERSIZEMOVE and
+    /// WM_EXITSIZEMOVE).
+    moving: bool = false,
+    /// The client size (DIPs) the window had before it was shrunk to fit a monitor; it
+    /// grows back to it when a later DPI change leaves room. Cleared when the user resizes.
+    unfitted: ?Size = null,
     /// Mouse input falls through to the window below (tooltips).
     click_through: bool = false,
 
@@ -128,6 +134,16 @@ pub const Window = struct {
             _ = u.SetWindowPos(hwnd, null, x, @max(or_.top, y), outer.x, outer.y, u.SWP_NOZORDER | u.SWP_NOACTIVATE);
         } else {
             _ = u.SetWindowPos(hwnd, null, 0, 0, outer.x, outer.y, u.SWP_NOMOVE | u.SWP_NOZORDER | u.SWP_NOACTIVATE);
+        }
+        if (!popup) {
+            // A size asked for in DIPs can come out bigger than the screen at high scales.
+            var r: u.RECT = undefined;
+            _ = u.GetWindowRect(hwnd, &r);
+            const f = fitRect(r, workAreaOf(r), true);
+            if (!std.meta.eql(f, r)) {
+                if (shrunk(r, f)) self.unfitted = .{ .w = opts.width, .h = opts.height };
+                _ = u.SetWindowPos(hwnd, null, f.left, f.top, f.right - f.left, f.bottom - f.top, u.SWP_NOZORDER | u.SWP_NOACTIVATE);
+            }
         }
         return self;
     }
@@ -529,6 +545,7 @@ pub const Window = struct {
                 return 0;
             },
             u.WM_DPICHANGED => {
+                const old_client = self.clientSize();
                 self.dpi = u.loword(wp);
                 self.releaseSurfaces(false);
                 if (self.kind == .popup) {
@@ -537,11 +554,37 @@ pub const Window = struct {
                     self.invalidate();
                     return 0;
                 }
-                const r: *const u.RECT = @ptrFromInt(@as(usize, @bitCast(lp)));
+                // Windows suggests the old size at the new scale, which can be taller or wider
+                // than the new monitor: fit it to the work area. While the user drags, only
+                // shrink it, so it doesn't jump out from under the pointer.
+                // A window shrunk earlier asks for its old size again.
+                const suggested: *const u.RECT = @ptrFromInt(@as(usize, @bitCast(lp)));
+                var want = suggested.*;
+                const wanted = self.unfitted orelse old_client;
+                if (self.unfitted != null) {
+                    const o = self.outerSize(wanted.w, wanted.h);
+                    want.right = want.left + o.x;
+                    want.bottom = want.top + o.y;
+                }
+                const r = fitRect(want, workAreaOf(want), !self.moving);
+                self.unfitted = if (shrunk(want, r)) wanted else null;
                 _ = u.SetWindowPos(hwnd, null, r.left, r.top, r.right - r.left, r.bottom - r.top, u.SWP_NOZORDER | u.SWP_NOACTIVATE);
                 self.send(.{ .scale_changed = self.scale() });
                 self.invalidate();
                 return 0;
+            },
+            u.WM_ENTERSIZEMOVE => {
+                self.moving = true;
+                return null;
+            },
+            u.WM_EXITSIZEMOVE => {
+                self.moving = false;
+                return null;
+            },
+            u.WM_SIZING => {
+                // The user picks a size: forget the one from before fitting.
+                self.unfitted = null;
+                return null;
             },
             u.WM_GETMINMAXINFO => {
                 if (self.min_size.w > 0 or self.min_size.h > 0) {
@@ -708,4 +751,44 @@ pub fn wndProc(hwnd: u.HWND, msg: u32, wp: u.WPARAM, lp: u.LPARAM) callconv(.win
     }
     if (self.handle(hwnd, msg, wp, lp)) |r| return r;
     return u.DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/// The work area (the screen minus the taskbar) of the monitor nearest `r`.
+fn workAreaOf(r: u.RECT) u.RECT {
+    if (u.MonitorFromRect(&r, u.MONITOR_DEFAULTTONEAREST)) |mon| {
+        var mi: u.MONITORINFO = .{};
+        if (u.GetMonitorInfoW(mon, &mi) != 0) return mi.rcWork;
+    }
+    return r;
+}
+
+fn shrunk(from: u.RECT, to: u.RECT) bool {
+    return to.right - to.left < from.right - from.left or to.bottom - to.top < from.bottom - from.top;
+}
+
+/// `r` no bigger than `work`, and with `move`, shifted to lie inside it.
+fn fitRect(r: u.RECT, work: u.RECT, move: bool) u.RECT {
+    const w = @min(r.right - r.left, work.right - work.left);
+    const h = @min(r.bottom - r.top, work.bottom - work.top);
+    var left = r.left;
+    var top = r.top;
+    if (move) {
+        left = std.math.clamp(left, work.left, work.right - w);
+        top = std.math.clamp(top, work.top, work.bottom - h);
+    }
+    return .{ .left = left, .top = top, .right = left + w, .bottom = top + h };
+}
+
+test "fitRect keeps a window on its monitor" {
+    const work: u.RECT = .{ .left = -1920, .top = 0, .right = 0, .bottom = 1040 };
+    const eq = std.testing.expectEqual;
+    // Fits already: unchanged.
+    const ok: u.RECT = .{ .left = -1800, .top = 100, .right = -800, .bottom = 900 };
+    try eq(ok, fitRect(ok, work, true));
+    // Too tall (the gallery after 100% -> 150%): shorter, moved up to fit.
+    try eq(u.RECT{ .left = -1700, .top = 0, .right = -206, .bottom = 1040 }, fitRect(.{ .left = -1700, .top = 150, .right = -206, .bottom = 1289 }, work, true));
+    // Hanging off the right and bottom: moved in, size kept.
+    try eq(u.RECT{ .left = -1000, .top = 540, .right = 0, .bottom = 1040 }, fitRect(.{ .left = -500, .top = 900, .right = 500, .bottom = 1400 }, work, true));
+    // While dragging: only shrinks.
+    try eq(u.RECT{ .left = -1700, .top = 150, .right = -206, .bottom = 1190 }, fitRect(.{ .left = -1700, .top = 150, .right = -206, .bottom = 1289 }, work, false));
 }

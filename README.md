@@ -100,7 +100,10 @@ rest of the standard control set, and the DataGrid.
     switches to WARP (software) for good. The gallery's View menu has "Simulate GPU reset".
   - High DPI: scroll offsets (grid, list, tree, scroll view) snap to whole device pixels
     through `Ui.snap`, so text and grid lines stay crisp at 125% or 175%. The grid snaps
-    them again after a DPI change. Popups take the DPI of the monitor they open on.
+    them again after a DPI change. Popups take the DPI of the monitor they open on. A window
+    that would come out bigger than its monitor (created at a high scale, or moved to one)
+    is shrunk to the work area and moved onto it, and grows back when it returns. Checked
+    on screen between a 100% and a 150% monitor.
   - Popups draw their own shade inside their right and bottom edges (`Theme.popup_shadow`)
     instead of using `CS_DROPSHADOW`. That avoids a system `SysShadow` window per popup,
     which tools like `taskkill` can mistake for the app's window and which kernel exploits
