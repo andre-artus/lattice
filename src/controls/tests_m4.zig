@@ -1,0 +1,572 @@
+//! Headless tests for the milestone 4 controls: radio groups, toggle, slider, number and
+//! password boxes, tabs, splitter, tree view, tooltips, menus (bar, shortcuts, context),
+//! dialogs and posted work.
+//!
+//! Headless text: 0.5 em per code point, 1.25 em lines; body text is 7 DIPs per character.
+
+const std = @import("std");
+const platform = @import("../platform/root.zig");
+const core = @import("../core/root.zig");
+const controls = @import("root.zig");
+const Ui = core.Ui;
+const Widget = core.Widget;
+
+const gpa = std.testing.allocator;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const expect = std.testing.expect;
+
+const Fixture = struct {
+    platform: platform.Platform = undefined,
+    ui: *Ui = undefined,
+
+    fn init(self: *Fixture, w: f32, h: f32) !void {
+        if (platform.backend != .headless) return error.SkipZigTest;
+        try self.platform.init(gpa, .{});
+        errdefer self.platform.deinit();
+        self.ui = try Ui.create(gpa, &self.platform, .{ .window = .{ .width = w, .height = h }, .theme_mode = .light });
+    }
+    fn deinit(self: *Fixture) void {
+        self.ui.destroy();
+        self.platform.deinit();
+    }
+    fn window(self: *Fixture) *platform.Window {
+        return self.ui.window.?;
+    }
+    fn move(self: *Fixture, x: f32, y: f32) void {
+        self.window().inject(.{ .pointer_move = .{ .pos = .{ .x = x, .y = y }, .mods = .{}, .buttons = .{} } });
+    }
+    fn clickButton(self: *Fixture, x: f32, y: f32, button: platform.MouseButton) void {
+        self.move(x, y);
+        self.window().inject(.{ .pointer_down = .{ .pos = .{ .x = x, .y = y }, .button = button, .mods = .{} } });
+        self.window().inject(.{ .pointer_up = .{ .pos = .{ .x = x, .y = y }, .button = button, .mods = .{} } });
+    }
+    fn click(self: *Fixture, x: f32, y: f32) void {
+        self.clickButton(x, y, .left);
+    }
+    fn keyDown(self: *Fixture, key: platform.Key, mods: platform.Mods) void {
+        self.window().inject(.{ .key_down = .{ .key = key, .mods = mods } });
+    }
+    fn keyUp(self: *Fixture, key: platform.Key, mods: platform.Mods) void {
+        self.window().inject(.{ .key_up = .{ .key = key, .mods = mods } });
+    }
+    fn press(self: *Fixture, key: platform.Key, mods: platform.Mods) void {
+        self.keyDown(key, mods);
+        self.keyUp(key, mods);
+    }
+    fn typeText(self: *Fixture, s: []const u8) void {
+        for (s) |ch| self.window().inject(.{ .text = ch });
+    }
+    fn layout(self: *Fixture) void {
+        self.ui.layoutIfNeeded();
+    }
+    fn center(w: *Widget) [2]f32 {
+        const b = w.absoluteBounds();
+        return .{ b.x + b.w / 2, b.y + b.h / 2 };
+    }
+    fn clickOn(self: *Fixture, w: *Widget) void {
+        self.layout();
+        const c = center(w);
+        self.click(c[0], c[1]);
+    }
+};
+
+const Count = struct {
+    n: u32 = 0,
+    fn radio(self: *Count, _: *controls.RadioButton) void {
+        self.n += 1;
+    }
+    fn item(self: *Count, _: *controls.MenuItem) void {
+        self.n += 1;
+    }
+    fn tree(self: *Count, _: *controls.TreeView) void {
+        self.n += 1;
+    }
+    fn number(self: *Count, _: *controls.NumberBox) void {
+        self.n += 1;
+    }
+    fn posted(self: *Count, _: *Ui) void {
+        self.n += 1;
+    }
+};
+
+test "radio group: one checked, arrows move, only the checked one is a Tab stop" {
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+    var count: Count = .{};
+    const a = try controls.RadioButton.create(gpa, .{ .text = "&Small", .on_change = .of(Count, &count, Count.radio) });
+    const b = try controls.RadioButton.create(gpa, .{ .text = "&Medium", .checked = true, .on_change = .of(Count, &count, Count.radio) });
+    const c = try controls.RadioButton.create(gpa, .{ .text = "&Large", .on_change = .of(Count, &count, Count.radio) });
+    const other = try controls.RadioButton.create(gpa, .{ .text = "Other group", .group = 1 });
+    const stack = try controls.Stack.create(gpa, .{ .children = &.{ a.widget(), b.widget(), c.widget(), other.widget() } });
+    f.ui.setRoot(stack.widget());
+    f.layout();
+    try expect(!a.base.flags.focusable and b.base.flags.focusable and !c.base.flags.focusable);
+    try expect(other.base.flags.focusable); // first of its own group
+
+    f.clickOn(c.widget());
+    try expect(c.checked and !b.checked and !a.checked);
+    try expect(c.base.flags.focused);
+    try expectEqual(1, count.n);
+    try expect(c.base.flags.focusable and !b.base.flags.focusable);
+
+    f.press(.up, .{});
+    try expect(b.checked and !c.checked and b.base.flags.focused);
+    f.press(.down, .{});
+    f.press(.down, .{}); // wraps to the first
+    try expect(a.checked);
+    try expectEqual(4, count.n);
+    try expect(!other.checked); // other groups are untouched
+
+    _ = f.ui.accessKey('l');
+    try expect(c.checked);
+}
+
+test "toggle switch, slider and progress bar" {
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+    const sw = try controls.ToggleSwitch.create(gpa, .{ .text = "Wi-Fi" });
+    const sl = try controls.Slider.create(gpa, .{ .min = 0, .max = 10, .value = 3, .step = 1, .layout = .{ .width = 220 } });
+    const pb = try controls.ProgressBar.create(gpa, .{ .indeterminate = true });
+    const stack = try controls.Stack.create(gpa, .{ .children = &.{ sw.widget(), sl.widget(), pb.widget() } });
+    f.ui.setRoot(stack.widget());
+    f.layout();
+
+    f.clickOn(sw.widget());
+    try expect(sw.on);
+    f.press(.space, .{});
+    try expect(!sw.on);
+
+    f.ui.setFocus(sl.widget());
+    f.press(.right, .{});
+    try expectEqual(@as(f64, 4), sl.value);
+    f.press(.end, .{});
+    try expectEqual(@as(f64, 10), sl.value);
+    f.press(.page_down, .{});
+    try expectEqual(@as(f64, 0), sl.value);
+    // A click on the track jumps there: the travel is 200 DIPs wide (thumb 20).
+    const b = sl.base.absoluteBounds();
+    f.click(b.x + 10 + 200 * 0.7, b.y + b.h / 2);
+    try expectEqual(@as(f64, 7), sl.value);
+
+    // The indeterminate bar animates from a timer started when first drawn.
+    try f.window().paint();
+    try expect(f.ui.hasTimer(pb.timer));
+    const before = pb.phase;
+    f.window().inject(.{ .timer = pb.timer });
+    try expect(pb.phase > before);
+    pb.setIndeterminate(false);
+    try expect(!f.ui.hasTimer(pb.timer));
+}
+
+test "number box: typing commits on Enter, arrows step, values clamp" {
+    var f: Fixture = .{};
+    try f.init(400, 200);
+    defer f.deinit();
+    var count: Count = .{};
+    const nb = try controls.NumberBox.create(gpa, .{ .value = 5, .min = 0, .max = 20, .step = 1, .decimals = 1, .on_change = .of(Count, &count, Count.number) });
+    f.ui.setRoot(nb.widget());
+    try expectEqualStrings("5.0", nb.box.text());
+    f.ui.setFocus(nb.box.widget());
+    nb.box.selectAll();
+    f.typeText("12.5");
+    f.press(.enter, .{});
+    try expectEqual(@as(f64, 12.5), nb.value);
+    try expectEqualStrings("12.5", nb.box.text());
+    f.press(.up, .{});
+    try expectEqual(@as(f64, 13.5), nb.value);
+    f.press(.page_up, .{});
+    try expectEqual(@as(f64, 20), nb.value); // clamped
+    nb.box.selectAll();
+    f.typeText("abc");
+    f.press(.enter, .{});
+    try expectEqual(@as(f64, 20), nb.value); // bad text goes back
+    try expectEqualStrings("20.0", nb.box.text());
+    try expectEqual(3, count.n);
+}
+
+test "password box hides the text and refuses to copy it" {
+    var f: Fixture = .{};
+    try f.init(400, 200);
+    defer f.deinit();
+    const pw = try controls.TextBox.create(gpa, .{ .password = true });
+    f.ui.setRoot(pw.widget());
+    f.ui.setFocus(pw.widget());
+    try expect(!f.window().ime_enabled);
+    f.typeText("s3cret");
+    try expectEqualStrings("s3cret", pw.text());
+    try f.platform.setClipboardText("before");
+    f.press(.a, .{ .ctrl = true });
+    f.press(.c, .{ .ctrl = true });
+    const clip = (try f.platform.clipboardText(gpa)).?;
+    defer gpa.free(clip);
+    try expectEqualStrings("before", clip);
+    try f.window().paint();
+    var masked = false;
+    for (f.window().last_frame.items) |cmd| {
+        if (cmd == .text) {
+            try expect(std.mem.indexOf(u8, cmd.text.text, "s3cret") == null);
+            if (std.mem.eql(u8, cmd.text.text, "\u{25CF}\u{25CF}\u{25CF}\u{25CF}\u{25CF}\u{25CF}")) masked = true;
+        }
+    }
+    try expect(masked);
+    // Backspace removes one character, not one byte of a dot.
+    f.press(.end, .{});
+    f.press(.backspace, .{});
+    try expectEqualStrings("s3cre", pw.text());
+}
+
+test "tab view: Ctrl+Tab, arrows and access keys switch pages" {
+    var f: Fixture = .{};
+    try f.init(500, 300);
+    defer f.deinit();
+    const p1 = try controls.Button.create(gpa, .{ .text = "One" });
+    const p2 = try controls.Button.create(gpa, .{ .text = "Two" });
+    const p3 = try controls.Button.create(gpa, .{ .text = "Three" });
+    const tv = try controls.TabView.create(gpa, .{ .pages = &.{
+        .{ .title = "&General", .content = p1.widget() },
+        .{ .title = "&Advanced", .content = p2.widget() },
+        .{ .title = "A&bout", .content = p3.widget() },
+    } });
+    f.ui.setRoot(tv.widget());
+    f.layout();
+    try expect(p1.base.flags.visible and !p2.base.flags.visible);
+    f.ui.setFocus(p1.widget());
+    f.press(.tab, .{ .ctrl = true });
+    try expectEqual(1, tv.selected);
+    try expect(tv.base.flags.focused); // focus left the hidden page
+    f.press(.right, .{});
+    try expectEqual(2, tv.selected);
+    f.press(.tab, .{ .ctrl = true, .shift = true });
+    try expectEqual(1, tv.selected);
+    f.press(.g, .{ .alt = true });
+    try expectEqual(0, tv.selected);
+    // Clicking a title: "General" is 7 chars (49) + 24 padding wide, "Advanced" follows.
+    f.click(73 + 20, 20);
+    try expectEqual(1, tv.selected);
+    try expect(p2.base.flags.visible and !p1.base.flags.visible);
+}
+
+test "splitter: dragging the divider resizes the panes" {
+    var f: Fixture = .{};
+    try f.init(600, 300);
+    defer f.deinit();
+    const left = try controls.Panel.create(gpa, .{});
+    const right = try controls.Panel.create(gpa, .{});
+    const sp = try controls.Splitter.create(gpa, .{ .first = left.widget(), .second = right.widget(), .position = 200 });
+    f.ui.setRoot(sp.widget());
+    f.layout();
+    try expectEqual(@as(f32, 200), left.base.bounds.w);
+    try expectEqual(@as(f32, 600 - 200 - 6), right.base.bounds.w);
+    const w = f.window();
+    f.move(203, 100);
+    try expectEqual(platform.Cursor.resize_ew, w.cursor);
+    w.inject(.{ .pointer_down = .{ .pos = .{ .x = 203, .y = 100 }, .button = .left, .mods = .{} } });
+    w.inject(.{ .pointer_move = .{ .pos = .{ .x = 263, .y = 100 }, .mods = .{}, .buttons = .{ .left = true } } });
+    w.inject(.{ .pointer_up = .{ .pos = .{ .x = 263, .y = 100 }, .button = .left, .mods = .{} } });
+    f.layout();
+    try expectEqual(@as(f32, 260), left.base.bounds.w);
+    // Never past the second pane's minimum.
+    sp.setFirstSize(10_000);
+    f.layout();
+    try expectEqual(@as(f32, 600 - 6 - 48), left.base.bounds.w);
+}
+
+const Lazy = struct {
+    tv: *controls.TreeView = undefined,
+    filled: u32 = 0,
+    fn onExpand(self: *Lazy, tv: *controls.TreeView) void {
+        const node = tv.expanding.?;
+        if (!node.lazy or node.children.items.len > 0) return;
+        _ = tv.add(node, "loaded 1") catch return;
+        _ = tv.add(node, "loaded 2") catch return;
+        self.filled += 1;
+    }
+};
+
+test "tree view: expand, collapse, keyboard walk, lazy children" {
+    var f: Fixture = .{};
+    try f.init(400, 400);
+    defer f.deinit();
+    var lazy: Lazy = .{};
+    var count: Count = .{};
+    const tv = try controls.TreeView.create(gpa, .{ .on_expand = .of(Lazy, &lazy, Lazy.onExpand), .on_select = .of(Count, &count, Count.tree) });
+    f.ui.setRoot(tv.widget());
+    const docs = try tv.add(null, "Documents");
+    _ = try tv.add(docs, "report.txt");
+    _ = try tv.add(docs, "notes.md");
+    const pics = try tv.add(null, "Pictures");
+    pics.lazy = true;
+    try expectEqual(2, tv.visibleRows().len);
+
+    f.ui.setFocus(tv.widget());
+    f.press(.down, .{}); // selects the first row
+    try expect(tv.selected == docs);
+    f.press(.right, .{}); // expands
+    try expectEqual(4, tv.visibleRows().len);
+    f.press(.right, .{}); // into the first child
+    try expectEqualStrings("report.txt", tv.selected.?.text);
+    f.press(.left, .{}); // back to the parent
+    try expect(tv.selected == docs);
+    f.press(.left, .{}); // collapses
+    try expectEqual(2, tv.visibleRows().len);
+
+    f.press(.end, .{});
+    try expect(tv.selected == pics);
+    f.press(.right, .{}); // a lazy node fills itself when expanded
+    try expectEqual(1, lazy.filled);
+    try expectEqual(4, tv.visibleRows().len);
+
+    // Collapsing an ancestor moves the selection up to it.
+    f.press(.down, .{});
+    try expectEqualStrings("loaded 1", tv.selected.?.text);
+    tv.setExpanded(pics, false);
+    try expect(tv.selected == pics);
+
+    // Clicking a chevron toggles without selecting.
+    f.layout();
+    const b = tv.base.absoluteBounds();
+    f.click(b.x + 4 + 4 + 10, b.y + 4 + 16); // first row's chevron
+    try expect(docs.expanded);
+    try expect(tv.selected == pics);
+
+    // Typing jumps by prefix.
+    f.typeText("n");
+    try expectEqualStrings("notes.md", tv.selected.?.text);
+    tv.remove(docs);
+    try expectEqual(1, tv.visibleRows().len);
+    try expect(tv.selected == pics or tv.selected == null);
+}
+
+test "tooltips show after a rest and hide on input" {
+    var f: Fixture = .{};
+    try f.init(400, 200);
+    defer f.deinit();
+    const b = try controls.Button.create(gpa, .{ .text = "Save" });
+    try b.base.setTooltip("Save the document (Ctrl+S)");
+    f.ui.setRoot(b.widget());
+    f.layout();
+    const c = Fixture.center(b.widget());
+    f.move(c[0], c[1]);
+    try expect(f.ui.shownTooltip() == null);
+    try expect(std.mem.indexOfScalar(usize, f.window().timers.items, std.math.maxInt(usize)) != null);
+    f.window().inject(.{ .timer = std.math.maxInt(usize) });
+    try expectEqualStrings("Save the document (Ctrl+S)", f.ui.shownTooltip().?);
+    const tip = f.ui.tip.?.window.?;
+    try expect(tip.visible and tip.click_through and tip.kind == .popup);
+    f.move(c[0] + 1, c[1]); // moving within the widget keeps it
+    try expect(f.ui.shownTooltip() != null);
+    f.press(.a, .{});
+    try expect(f.ui.shownTooltip() == null and !tip.visible);
+    // It doesn't come back until the pointer moves to another widget.
+    f.move(c[0] + 2, c[1]);
+    try expect(std.mem.indexOfScalar(usize, f.window().timers.items, std.math.maxInt(usize)) == null);
+    try b.base.setTooltip(null);
+}
+
+test "menu bar: shortcuts, Alt+letter, Alt alone and keyboard navigation" {
+    var f: Fixture = .{};
+    try f.init(600, 400);
+    defer f.deinit();
+    var save: Count = .{};
+    var open: Count = .{};
+    var recent: Count = .{};
+    const bar = try controls.MenuBar.create(gpa, .{});
+    const file = try bar.addMenu("&File");
+    _ = try file.add(.{ .text = "&Open...", .shortcut = "Ctrl+O", .on_click = .of(Count, &open, Count.item) });
+    _ = try file.add(.{ .text = "&Save", .shortcut = "Ctrl+S", .on_click = .of(Count, &save, Count.item) });
+    try file.addSeparator();
+    const sub = try file.addSubmenu("&Recent");
+    _ = try sub.add(.{ .text = "&1 notes.txt", .on_click = .of(Count, &recent, Count.item) });
+    const view = try bar.addMenu("&View");
+    const wrap = try view.add(.{ .text = "&Word wrap", .checkable = true });
+    const tb = try controls.TextBox.create(gpa, .{});
+    const stack = try controls.Stack.create(gpa, .{ .children = &.{ bar.widget(), tb.widget() } });
+    f.ui.setRoot(stack.widget());
+    f.layout();
+    f.ui.setFocus(tb.widget());
+
+    // A shortcut runs from anywhere in the window (the text box doesn't want Ctrl+S).
+    f.press(.s, .{ .ctrl = true });
+    try expectEqual(1, save.n);
+
+    // Alt+F opens File with its first item selected; Down, Enter runs Save after the event.
+    f.press(.f, .{ .alt = true });
+    try expect(bar.controller.isOpen() and bar.open == 0);
+    const list0 = bar.controller.list(0).?;
+    try expectEqual(@as(?usize, 0), list0.hot);
+    try expect(f.ui.key_grab != null);
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 1), list0.hot);
+    f.press(.enter, .{});
+    try expect(!bar.controller.isOpen());
+    try expect(f.ui.key_grab == null);
+    try expectEqual(1, save.n); // not yet: it's posted
+    f.ui.runPosted();
+    try expectEqual(2, save.n);
+    try expect(tb.base.flags.focused); // focus never left the text box
+
+    // Alt pressed and released alone activates the bar; Right moves; Down opens View.
+    f.keyDown(.alt, .{ .alt = true });
+    f.keyUp(.alt, .{});
+    try expect(bar.active and bar.bar_hot == 0 and !bar.controller.isOpen());
+    f.press(.right, .{});
+    try expectEqual(@as(?usize, 1), bar.bar_hot);
+    f.press(.down, .{});
+    try expect(bar.open == 1);
+    f.press(.w, .{}); // the access key runs the item
+    f.ui.runPosted();
+    try expect(wrap.checked);
+
+    // Submenus: File, Right on Recent opens it; Escape closes only the submenu.
+    f.press(.f, .{ .alt = true });
+    f.press(.r, .{});
+    try expectEqual(2, bar.controller.depth);
+    const sub_win = bar.controller.levels[1].popup.popupUi().?.window.?;
+    try expectEqual(platform.Placement.right, sub_win.popup_placement);
+    f.press(.escape, .{});
+    try expectEqual(1, bar.controller.depth);
+    f.press(.escape, .{}); // closes File but stays in menu mode
+    try expect(!bar.controller.isOpen() and bar.active);
+    f.press(.escape, .{});
+    try expect(!bar.active and f.ui.key_grab == null);
+
+    // The mouse: a click opens a menu; a click elsewhere in the window closes it.
+    f.click(20, 18);
+    try expect(bar.open == 0);
+    f.move(80, 18); // sliding over View switches menus
+    try expect(bar.open == 1);
+    f.click(300, 300);
+    try expect(!bar.controller.isOpen() and !bar.active);
+
+    // Clicking an item in the popup window runs it.
+    f.click(20, 18);
+    const pop = bar.controller.levels[0].popup.popupUi().?;
+    pop.window.?.inject(.{ .pointer_move = .{ .pos = .{ .x = 30, .y = 4 + 15 }, .mods = .{}, .buttons = .{} } });
+    pop.window.?.inject(.{ .pointer_down = .{ .pos = .{ .x = 30, .y = 4 + 15 }, .button = .left, .mods = .{} } });
+    pop.window.?.inject(.{ .pointer_up = .{ .pos = .{ .x = 30, .y = 4 + 15 }, .button = .left, .mods = .{} } });
+    f.ui.runPosted();
+    try expectEqual(1, open.n);
+    try expectEqual(0, recent.n);
+
+    // Losing the window's focus leaves menu mode.
+    f.press(.f, .{ .alt = true });
+    f.window().inject(.{ .focus_changed = false });
+    try expect(!bar.active and !bar.controller.isOpen());
+}
+
+test "context menu: right click opens it, Escape closes, items run" {
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+    var cut: Count = .{};
+    const cm = try controls.ContextMenu.create(gpa);
+    defer cm.destroy();
+    _ = try cm.add(.{ .text = "Cu&t", .shortcut = "Ctrl+X", .on_click = .of(Count, &cut, Count.item) });
+    _ = try cm.add(.{ .text = "&Copy" });
+    const panel = try controls.Panel.create(gpa, .{});
+    cm.attach(panel.widget());
+    f.ui.setRoot(panel.widget());
+    f.layout();
+
+    f.clickButton(100, 120, .right);
+    try expect(cm.isOpen());
+    const pop = cm.controller.levels[0].popup.popupUi().?.window.?;
+    try expectEqual(@as(f32, 100), pop.popup_anchor.x);
+    try expectEqual(@as(f32, 120), pop.popup_anchor.y);
+    f.press(.escape, .{});
+    try expect(!cm.isOpen() and f.ui.key_grab == null);
+
+    // Shift+F10 opens it for the focused widget (or the root); access keys run items.
+    f.press(.f10, .{ .shift = true });
+    try expect(cm.isOpen());
+    f.press(.t, .{});
+    try expect(!cm.isOpen());
+    f.ui.runPosted();
+    try expectEqual(1, cut.n);
+
+    // A left click anywhere, even on the owner, closes it.
+    f.clickButton(100, 120, .right);
+    try expect(cm.isOpen());
+    f.click(110, 130);
+    try expect(!cm.isOpen());
+}
+
+const DialogLog = struct {
+    result: ?u32 = null,
+    text: [32]u8 = undefined,
+    len: usize = 0,
+    fn onResult(self: *DialogLog, d: *controls.Dialog) void {
+        self.result = d.result;
+        // The content still exists here.
+        const tb = d.content().as(controls.TextBox);
+        self.len = tb.text().len;
+        @memcpy(self.text[0..self.len], tb.text());
+    }
+};
+
+test "dialog: modal over its owner, Enter and Escape, frees itself" {
+    var f: Fixture = .{};
+    try f.init(600, 400);
+    defer f.deinit();
+    f.ui.setRoot((try controls.Button.create(gpa, .{ .text = "Main" })).widget());
+    var log: DialogLog = .{};
+    const tb = try controls.TextBox.create(gpa, .{ .text = "draft" });
+    const d = try controls.Dialog.show(gpa, f.ui, .{ .title = "Rename", .content = tb.widget(), .on_result = .of(DialogLog, &log, DialogLog.onResult) });
+    const dw = d.ui.window.?;
+    try expect(!f.window().isEnabled());
+    try expect(dw.kind == .dialog and dw.owner == f.window() and dw.visible);
+    try expect(tb.base.flags.focused); // the content's first control
+    dw.inject(.{ .text = '!' });
+    dw.inject(.{ .key_down = .{ .key = .end, .mods = .{} } });
+    dw.inject(.{ .text = '2' });
+    dw.inject(.{ .key_down = .{ .key = .enter, .mods = .{} } }); // the default button: OK
+    try expect(dw.close_pending);
+    f.platform.run(); // the posted close: on_result, then the dialog frees itself
+    try expectEqual(@as(?u32, controls.Dialog.ok), log.result);
+    try expectEqualStrings("!2", log.text[0..log.len]);
+    try expect(f.window().isEnabled() and f.window().active);
+    try expectEqual(1, f.platform.windows.items.len);
+
+    // Escape and the close box give the cancel result.
+    log = .{};
+    const tb2 = try controls.TextBox.create(gpa, .{});
+    const d2 = try controls.Dialog.show(gpa, f.ui, .{ .content = tb2.widget(), .on_result = .of(DialogLog, &log, DialogLog.onResult) });
+    d2.ui.window.?.inject(.{ .key_down = .{ .key = .escape, .mods = .{} } });
+    f.platform.run();
+    try expectEqual(@as(?u32, controls.Dialog.cancel), log.result);
+
+    // Closing the owner takes an open dialog with it (no leak).
+    _ = try controls.Dialog.show(gpa, f.ui, .{ .content = (try controls.Label.create(gpa, .{ .text = "Bye" })).widget() });
+}
+
+test "posted callbacks run after the event, in order" {
+    var f: Fixture = .{};
+    try f.init(200, 100);
+    defer f.deinit();
+    var c: Count = .{};
+    f.ui.post(.of(Count, &c, Count.posted));
+    f.ui.post(.of(Count, &c, Count.posted));
+    try expectEqual(0, c.n);
+    f.window().inject(.{ .timer = std.math.maxInt(usize) - 2 });
+    try expectEqual(2, c.n);
+}
+
+test "message box and file dialogs go to the platform" {
+    var f: Fixture = .{};
+    try f.init(200, 100);
+    defer f.deinit();
+    f.platform.next_message = .yes;
+    try expectEqual(platform.MessageResult.yes, controls.Dialog.message(f.ui, .{ .text = "Save changes?", .buttons = .yes_no_cancel }));
+    try expectEqual(1, f.platform.messages_shown);
+    f.platform.next_files = &.{ "C:/a.txt", "C:/b.txt" };
+    const files = (try f.platform.openFiles(gpa, f.window(), .{ .multiple = true })).?;
+    defer {
+        for (files) |p| gpa.free(p);
+        gpa.free(files);
+    }
+    try expectEqual(2, files.len);
+    try expectEqualStrings("C:/b.txt", files[1]);
+}

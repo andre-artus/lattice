@@ -1,0 +1,117 @@
+# lattice
+
+A custom-drawn, retained-mode GUI library for Zig (0.17.1), Windows 10+ first, designed so
+macOS and Linux backends can be added later. No dependencies.
+
+## Status
+
+Milestones 1 to 5 of 7: the platform layer, the widget layer, text input and lists, the
+rest of the standard control set, and the first stage of the DataGrid.
+
+- `platform/win32`: a window class, per-monitor-v2 DPI, a dark title bar that follows the OS
+  setting, and the message loop. Drawing is Direct2D 1.1 on a DXGI flip-model swap chain,
+  with device-loss recovery. Mouse input includes capture, leave tracking and double clicks;
+  keyboard input covers keys, modifiers and UTF-16-correct text.
+- `platform/headless`: a recording canvas and fixed-metric text, so logic can be tested
+  without a display.
+- `gfx`: the platform-free geometry, colours, paths and text styles. The canvas covers
+  rects, rounded rects, ellipses, lines, paths and clips, plus save/restore and translate.
+  Text layouts support measuring, wrapping, alignment, ellipsis trimming, hit-testing,
+  caret rects and selection rects, all addressed by UTF-8 byte offsets.
+- `platform/contract.zig`: a compile-time check that every backend provides the same API.
+- `core`: the widget tree (controls embed a `Widget` and use a vtable) and two-pass
+  layout with margin, padding, fixed/min/max sizes and alignment. Events tunnel from the
+  root, reach the target, then bubble back up. The `Ui` also handles hover, pointer
+  capture, keyboard focus, Tab order and access keys (`&Save`, underlined while Alt is
+  held). A typed `Theme` has light and dark presets that follow the OS, and every widget
+  describes itself for accessibility (role, name, toggle state).
+- `controls`: Label, Button (standard or accent), CheckBox (two- or three-state), Panel
+  (card), Stack, and Grid (fixed, auto and star tracks, with spans).
+- Milestone 3:
+  - `TextBox`, single- or multi-line. Mouse and keyboard selection (words with Ctrl or a
+    double click), clipboard, undo and redo grouped by word, and a length limit. Input
+    method (IME) text is drawn inline at the caret, with the candidate window beside it.
+    Cursor movement treats combining marks, emoji sequences and flags as one character.
+  - `ScrollView`, with slim overlay scroll bars. Focusing a widget scrolls it into view.
+  - `ListBox`: virtualized (only visible rows are drawn), single or multiple selection,
+    type-ahead. Items come from owned strings or any `ListSource`.
+  - `ComboBox`, drop-down or editable. Its list opens in a popup window that can extend
+    past the window edge, and closes on a click or scroll elsewhere, or when the window
+    loses focus.
+  - Platform additions: clipboard, timers, IME, and popup windows (owned, never
+    activated, placed on the right monitor).
+
+- Milestone 4:
+  - `RadioButton` (grouped by parent and `group`; arrow keys move, only the checked one
+    is a Tab stop), `ToggleSwitch`, `Slider`, `ProgressBar` (determinate or animated
+    indeterminate), `GroupBox`.
+  - `NumberBox` (step buttons, Up/Down and Page Up/Down, parse and clamp on Enter or focus
+    loss), and password fields (`TextBox` with `.password = true`: dots, no copy, no IME).
+  - `TabView` (click, arrows, Ctrl+Tab, Alt+access key), `Splitter` (drag the divider;
+    fixed or proportional), `TreeView` (virtualized, lazy children, keyboard walk,
+    type-ahead).
+  - Menus: `MenuBar` (Alt or F10 moves to the bar, Alt+letter opens a menu, shortcuts like
+    "Ctrl+S" work anywhere in the window), `ContextMenu` (right click, Shift+F10, the menu
+    key), nested submenus, check marks, disabled items. Each menu is a popup window; a
+    chosen item runs after the menus close (`Ui.post`).
+  - `ToolBar` (subtle buttons, separators) and `StatusBar`.
+  - Tooltips: `widget.setTooltip("...")`; shown after a rest in a click-through popup.
+  - `Dialog`: modal, owner disabled, Enter/Escape, content readable in `on_result`, frees
+    itself. `Dialog.message` and `Platform.openFiles`/`saveFile` use the system's message
+    box and file pickers.
+  - Core: keyboard grab, accelerator and menu-key hooks, posted callbacks, dialog windows.
+
+- Milestone 5, `DataGrid` stage A:
+  - The grid stores no data: a `DataSource` gives the row count and each cell's value
+    (`CellValue`: text, int, float, bool or empty) by source row and field. Columns map a
+    title, width, min/max, alignment and `Format` (decimals, thousands separators,
+    yes/no text, or a custom formatter) onto a field.
+  - Virtualized: only the visible cells are read and laid out, and their text layouts are
+    cached between frames, so 5 million rows scroll like 50. Vertical offsets are f64.
+  - Sorting: click a header (ascending, descending, unsorted); Shift+click adds columns
+    (numbered indicators). The `View` sorts a u32 permutation against values read once per
+    sort; text compares without case first, ties keep source order. The current cell stays
+    on its row.
+  - Columns: drag a header edge to resize, double-click it to fit, drag a header to move
+    the column (drop line shown).
+  - A current cell (arrows, Home/End, Page Up/Down, Ctrl+Home/End, Ctrl+arrows), Enter or
+    double-click to activate; wheel and Shift+wheel scrolling.
+
+Next: DataGrid stage B: selection, editing, clipboard, frozen panes and grouping
+(milestone 6).
+
+## Use
+
+```
+zig build test          # headless + win32 tests
+zig build run-hello     # milestone 1: raw window, canvas and text
+zig build run-widgets   # milestone 2: controls, layout, focus, themes
+zig build run-inputs    # milestone 3: text boxes, combo boxes, lists, scrolling
+zig build run-gallery   # milestone 4: every standard control, menus, dialogs
+zig build run-grid_million  # milestone 5: DataGrid over a million generated rows
+zig build -Dbackend=headless
+```
+
+As a dependency:
+
+```zig
+const lattice = b.dependency("lattice", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("lattice", lattice.module("lattice"));
+// Windows: exe.subsystem = .windows; embed a per-monitor-v2 manifest (see res/app.manifest).
+```
+
+## Layout
+
+```
+src/root.zig                 public API
+src/gfx/                     types.zig, path.zig, root.zig
+src/platform/                root.zig (backend switch), event.zig, contract.zig
+src/platform/win32/          root.zig (Platform), window.zig, canvas.zig, text.zig, keys.zig
+src/platform/win32/bindings/ hand-written Win32/COM bindings (vtable slots noted)
+src/platform/headless/       test backend
+src/core/                    widget.zig, ui.zig, event.zig, theme.zig, a11y.zig, ...
+src/controls/                label, button, checkbox, panel, stack, grid, textbox (+ text_edit),
+                             scrollbar, scrollview, listbox, combobox, ...; tests*.zig
+src/controls/datagrid/       source.zig (DataSource, formatting), view.zig (sorting), grid.zig
+examples/hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig
+```

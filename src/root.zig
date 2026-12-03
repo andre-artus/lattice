@@ -1,0 +1,96 @@
+//! lattice: a custom-drawn, retained-mode GUI library.
+//!
+//! Layers, bottom-up:
+//!   platform  windows, input events, the backend's Canvas and text (win32, headless, ...)
+//!   gfx       platform-free geometry, colours, paths, text styles
+//!   core      widget tree, layout, events, focus, theme
+//!   controls  labels, buttons, check boxes, text boxes, lists, combo boxes, Stack, Grid,
+//!             ScrollView                                     (more in milestones 4..6)
+
+const std = @import("std");
+
+pub const gfx = @import("gfx/root.zig");
+pub const platform = @import("platform/root.zig");
+pub const core = @import("core/root.zig");
+pub const controls = @import("controls/root.zig");
+
+pub const Ui = core.Ui;
+pub const Widget = core.Widget;
+pub const Layout = core.Layout;
+pub const Align = core.Align;
+pub const Theme = core.Theme;
+pub const ThemeMode = core.ThemeMode;
+pub const Callback = core.Callback;
+
+pub const Label = controls.Label;
+pub const Button = controls.Button;
+pub const CheckBox = controls.CheckBox;
+pub const CheckState = controls.CheckState;
+pub const Panel = controls.Panel;
+pub const Stack = controls.Stack;
+pub const Grid = controls.Grid;
+pub const Track = controls.Track;
+pub const TextBox = controls.TextBox;
+pub const ScrollBar = controls.ScrollBar;
+pub const ScrollView = controls.ScrollView;
+pub const ListBox = controls.ListBox;
+pub const ListSource = controls.ListSource;
+pub const StringList = controls.StringList;
+pub const ComboBox = controls.ComboBox;
+pub const RadioButton = controls.RadioButton;
+pub const ToggleSwitch = controls.ToggleSwitch;
+pub const Slider = controls.Slider;
+pub const ProgressBar = controls.ProgressBar;
+pub const GroupBox = controls.GroupBox;
+pub const NumberBox = controls.NumberBox;
+pub const TabView = controls.TabView;
+pub const Splitter = controls.Splitter;
+pub const TreeView = controls.TreeView;
+pub const TreeNode = controls.TreeNode;
+pub const Menu = controls.Menu;
+pub const MenuItem = controls.MenuItem;
+pub const MenuBar = controls.MenuBar;
+pub const ContextMenu = controls.ContextMenu;
+pub const ToolBar = controls.ToolBar;
+pub const StatusBar = controls.StatusBar;
+pub const Dialog = controls.Dialog;
+pub const DialogButton = controls.DialogButton;
+pub const DataGrid = controls.DataGrid;
+pub const Column = controls.Column;
+pub const CellPos = controls.CellPos;
+pub const DataSource = controls.DataSource;
+pub const CellValue = controls.CellValue;
+pub const SortKey = controls.SortKey;
+pub const SortDirection = controls.SortDirection;
+pub const MessageOptions = platform.MessageOptions;
+pub const MessageResult = platform.MessageResult;
+pub const FileDialogOptions = platform.FileDialogOptions;
+pub const FileFilter = platform.FileFilter;
+pub const Popup = core.Popup;
+
+pub const Platform = platform.Platform;
+pub const Window = platform.Window;
+pub const Event = platform.Event;
+pub const Handler = platform.Handler;
+pub const Key = platform.Key;
+pub const Mods = platform.Mods;
+pub const MouseButton = platform.MouseButton;
+pub const Cursor = platform.Cursor;
+
+pub const Canvas = gfx.Canvas;
+pub const TextLayout = gfx.TextLayout;
+pub const Point = gfx.Point;
+pub const Size = gfx.Size;
+pub const Rect = gfx.Rect;
+pub const Insets = gfx.Insets;
+pub const Color = gfx.Color;
+pub const Path = gfx.Path;
+pub const TextStyle = gfx.TextStyle;
+pub const TextOptions = gfx.TextOptions;
+
+test {
+    _ = gfx;
+    _ = platform;
+    _ = core;
+    _ = controls;
+}

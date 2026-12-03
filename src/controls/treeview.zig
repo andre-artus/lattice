@@ -1,0 +1,505 @@
+//! A tree of text nodes with expand/collapse chevrons and single selection.
+//!
+//! Virtualized like ListBox: the expanded part of the tree is flattened into a list of rows of
+//! one height, and only the visible rows are drawn. Nodes are owned by the tree. A node can be
+//! marked `lazy` to show a chevron before it has children; `on_expand` is the place to fill it.
+//!
+//! Keys: Up/Down, Home/End, Page Up/Down move; Right expands (or steps into the first child);
+//! Left collapses (or steps to the parent); Enter activates; typing jumps by prefix.
+
+const std = @import("std");
+const gfx = @import("../gfx/root.zig");
+const core = @import("../core/root.zig");
+const platform = @import("../platform/root.zig");
+const ScrollBar = @import("scrollbar.zig").ScrollBar;
+const Widget = core.Widget;
+const Ui = core.Ui;
+
+pub const TreeNode = struct {
+    text: []u8,
+    parent: ?*TreeNode = null,
+    children: std.ArrayList(*TreeNode) = .empty,
+    expanded: bool = false,
+    /// Show a chevron even without children (they're added when expanded).
+    lazy: bool = false,
+    /// For the application (an id, an index).
+    tag: usize = 0,
+
+    pub fn hasChildren(self: *const TreeNode) bool {
+        return self.children.items.len > 0 or self.lazy;
+    }
+
+    pub fn depth(self: *const TreeNode) usize {
+        var d: usize = 0;
+        var cur = self.parent;
+        while (cur) |c| : (cur = c.parent) d += 1;
+        return d;
+    }
+
+    fn free(self: *TreeNode, gpa: std.mem.Allocator) void {
+        for (self.children.items) |c| c.free(gpa);
+        self.children.deinit(gpa);
+        gpa.free(self.text);
+        gpa.destroy(self);
+    }
+};
+
+pub const TreeView = struct {
+    base: Widget,
+    roots: std.ArrayList(*TreeNode) = .empty,
+    /// The expanded tree, flattened (rebuilt when `dirty`).
+    rows: std.ArrayList(*TreeNode) = .empty,
+    dirty: bool = true,
+    selected: ?*TreeNode = null,
+    hot: ?usize = null,
+    offset: f32 = 0,
+    vbar: *ScrollBar,
+    on_select: core.Callback(*TreeView),
+    on_activate: core.Callback(*TreeView),
+    /// A node is about to show its children (`expanding`); fill a lazy node here.
+    on_expand: core.Callback(*TreeView),
+    expanding: ?*TreeNode = null,
+    search: [32]u8 = undefined,
+    search_len: usize = 0,
+    search_timer: usize = 0,
+
+    const indent: f32 = 20;
+    const chevron_w: f32 = 20;
+    const pad_y: f32 = 4;
+    const inset_x: f32 = 4;
+
+    pub const Options = struct {
+        on_select: core.Callback(*TreeView) = .none,
+        on_activate: core.Callback(*TreeView) = .none,
+        on_expand: core.Callback(*TreeView) = .none,
+        enabled: bool = true,
+        layout: core.Layout = .{},
+    };
+
+    const vtable: core.VTable = .{
+        .destroy = destroy,
+        .measure = measure,
+        .arrange = arrange,
+        .paint = paint,
+        .event = event,
+        .describe = describe,
+    };
+
+    pub fn create(gpa: std.mem.Allocator, opts: Options) !*TreeView {
+        const self = try gpa.create(TreeView);
+        errdefer gpa.destroy(self);
+        const vbar = try ScrollBar.create(gpa, .{});
+        errdefer vbar.base.destroy();
+        self.* = .{
+            .base = .init(&vtable, gpa, opts.layout),
+            .vbar = vbar,
+            .on_select = opts.on_select,
+            .on_activate = opts.on_activate,
+            .on_expand = opts.on_expand,
+        };
+        try self.base.addChild(&vbar.base);
+        vbar.on_scroll = .of(TreeView, self, onBar);
+        self.base.flags.focusable = true;
+        self.base.flags.enabled = opts.enabled;
+        return self;
+    }
+
+    pub fn widget(self: *TreeView) *Widget {
+        return &self.base;
+    }
+
+    // ------------------------------------------------------------ the tree
+
+    /// Adds a node under `parent` (null: at the top level). The text is copied.
+    pub fn add(self: *TreeView, parent: ?*TreeNode, text: []const u8) !*TreeNode {
+        const gpa = self.base.gpa;
+        const node = try gpa.create(TreeNode);
+        errdefer gpa.destroy(node);
+        node.* = .{ .text = try gpa.dupe(u8, text), .parent = parent };
+        errdefer gpa.free(node.text);
+        const list = if (parent) |p| &p.children else &self.roots;
+        try list.append(gpa, node);
+        self.changed();
+        return node;
+    }
+
+    /// Removes `node` and everything under it.
+    pub fn remove(self: *TreeView, node: *TreeNode) void {
+        const list = if (node.parent) |p| &p.children else &self.roots;
+        const i = std.mem.indexOfScalar(*TreeNode, list.items, node) orelse return;
+        _ = list.orderedRemove(i);
+        if (self.selected) |s| if (isUnder(s, node)) {
+            self.selected = node.parent;
+        };
+        node.free(self.base.gpa);
+        self.hot = null;
+        self.changed();
+    }
+
+    /// Removes every child of `node` (to refill a lazy node, say).
+    pub fn clearChildren(self: *TreeView, node: *TreeNode) void {
+        while (node.children.items.len > 0) self.remove(node.children.items[node.children.items.len - 1]);
+    }
+
+    pub fn clear(self: *TreeView) void {
+        for (self.roots.items) |r| r.free(self.base.gpa);
+        self.roots.clearRetainingCapacity();
+        self.selected = null;
+        self.hot = null;
+        self.offset = 0;
+        self.changed();
+    }
+
+    pub fn setText(self: *TreeView, node: *TreeNode, text: []const u8) !void {
+        const copy = try self.base.gpa.dupe(u8, text);
+        self.base.gpa.free(node.text);
+        node.text = copy;
+        self.base.invalidate();
+    }
+
+    fn isUnder(node: *const TreeNode, ancestor: *const TreeNode) bool {
+        var cur: ?*const TreeNode = node;
+        while (cur) |c| : (cur = c.parent) if (c == ancestor) return true;
+        return false;
+    }
+
+    fn changed(self: *TreeView) void {
+        self.dirty = true;
+        self.base.invalidateLayout();
+    }
+
+    /// Expands or collapses `node` (no callbacks except on_expand when expanding).
+    pub fn setExpanded(self: *TreeView, node: *TreeNode, on: bool) void {
+        if (node.expanded == on) return;
+        if (on) {
+            self.expanding = node;
+            self.on_expand.call(self);
+            self.expanding = null;
+        }
+        node.expanded = on;
+        // Collapsing hides the selection: it moves up to the collapsed node.
+        if (!on) if (self.selected) |s| if (s != node and isUnder(s, node)) {
+            self.selected = node;
+            self.on_select.call(self);
+        };
+        self.changed();
+    }
+
+    /// Expands every ancestor of `node`, selects it and scrolls to it (no callback).
+    pub fn select(self: *TreeView, node: ?*TreeNode) void {
+        if (node) |n| {
+            var cur = n.parent;
+            while (cur) |c| : (cur = c.parent) self.setExpanded(c, true);
+        }
+        self.selected = node;
+        if (node) |n| self.reveal(n);
+        self.base.invalidate();
+    }
+
+    fn userSelect(self: *TreeView, node: *TreeNode) void {
+        const was = self.selected;
+        self.select(node);
+        if (was != node) self.on_select.call(self);
+    }
+
+    // ------------------------------------------------------------ rows
+
+    fn flatten(self: *TreeView) void {
+        if (!self.dirty) return;
+        self.dirty = false;
+        self.rows.clearRetainingCapacity();
+        for (self.roots.items) |r| self.addRows(r) catch return;
+    }
+
+    fn addRows(self: *TreeView, node: *TreeNode) !void {
+        try self.rows.append(self.base.gpa, node);
+        if (node.expanded) for (node.children.items) |c| try self.addRows(c);
+    }
+
+    /// The expanded tree's rows (visible nodes, in order).
+    pub fn visibleRows(self: *TreeView) []const *TreeNode {
+        self.flatten();
+        return self.rows.items;
+    }
+
+    fn rowOf(self: *TreeView, node: *const TreeNode) ?usize {
+        self.flatten();
+        for (self.rows.items, 0..) |r, i| if (r == node) return i;
+        return null;
+    }
+
+    fn rowHeight(self: *const TreeView) f32 {
+        return if (self.base.ui) |ui| ui.theme.list_row_height else 32;
+    }
+
+    fn viewRect(self: *const TreeView) gfx.Rect {
+        const r = self.base.contentRect();
+        return .{ .x = r.x, .y = r.y + pad_y, .w = r.w, .h = @max(0, r.h - 2 * pad_y) };
+    }
+
+    fn extent(self: *TreeView) f32 {
+        self.flatten();
+        return @as(f32, @floatFromInt(self.rows.items.len)) * self.rowHeight();
+    }
+
+    fn setOffset(self: *TreeView, y: f32) void {
+        const max = @max(0, self.extent() - self.viewRect().h);
+        const v = std.math.clamp(y, 0, max);
+        if (v == self.offset) return;
+        self.offset = v;
+        _ = self.vbar.setValue(v);
+        self.base.invalidate();
+    }
+
+    /// Scrolls `node`'s row into view.
+    fn reveal(self: *TreeView, node: *const TreeNode) void {
+        const i = self.rowOf(node) orelse return;
+        const view = self.viewRect().h;
+        if (view <= 0) return;
+        const rh = self.rowHeight();
+        // The rows may have just grown: let the scroll range catch up first.
+        self.vbar.setRange(self.extent(), view);
+        const top = @as(f32, @floatFromInt(i)) * rh;
+        if (top < self.offset) {
+            self.setOffset(top);
+        } else if (top + rh > self.offset + view) {
+            self.setOffset(top + rh - view);
+        }
+    }
+
+    fn rowAt(self: *TreeView, p: gfx.Point) ?usize {
+        const v = self.viewRect();
+        if (p.y < v.y or p.y >= v.bottom() or p.x < v.x or p.x >= v.right()) return null;
+        const i: usize = @intFromFloat(@max(0, (p.y - v.y + self.offset) / self.rowHeight()));
+        self.flatten();
+        return if (i < self.rows.items.len) i else null;
+    }
+
+    fn chevronX(self: *const TreeView, node: *const TreeNode) f32 {
+        return self.viewRect().x + inset_x + 4 + @as(f32, @floatFromInt(node.depth())) * indent;
+    }
+
+    fn onBar(self: *TreeView, bar: *ScrollBar) void {
+        self.setOffset(bar.value);
+    }
+
+    // ------------------------------------------------------------ widget
+
+    fn destroy(w: *Widget) void {
+        const self = w.as(TreeView);
+        for (self.roots.items) |r| r.free(w.gpa);
+        self.roots.deinit(w.gpa);
+        self.rows.deinit(w.gpa);
+        w.gpa.destroy(self);
+    }
+
+    fn measure(w: *Widget, ui: *Ui, available: gfx.Size) gfx.Size {
+        const self = w.as(TreeView);
+        _ = self.vbar.base.measure(ui, available);
+        return .{ .w = 200, .h = 6 * ui.theme.list_row_height + 2 * pad_y };
+    }
+
+    fn arrange(w: *Widget, ui: *Ui, _: gfx.Rect) void {
+        const self = w.as(TreeView);
+        const v = self.viewRect();
+        self.vbar.setRange(self.extent(), v.h);
+        self.offset = std.math.clamp(self.offset, 0, @max(0, self.extent() - v.h));
+        _ = self.vbar.setValue(self.offset);
+        const b = w.localBounds();
+        const t = ui.theme.scrollbar_size;
+        self.vbar.base.arrange(ui, .{ .x = b.w - t - 1, .y = 1, .w = t, .h = b.h - 2 });
+    }
+
+    fn paint(w: *Widget, ctx: *core.PaintContext) void {
+        const self = w.as(TreeView);
+        const t = ctx.theme;
+        const c = ctx.canvas;
+        const b = w.localBounds();
+        const enabled = w.isEnabled();
+        c.fillRoundRect(b, t.radius, t.control_bg);
+        c.strokeRoundRect(b, t.radius, t.control_border, 1);
+        self.flatten();
+
+        const v = self.viewRect();
+        const rh = self.rowHeight();
+        const n = self.rows.items.len;
+        c.pushClip(.{ .x = 0, .y = v.y, .w = b.w, .h = v.h });
+        defer c.popClip();
+        const first: usize = @intFromFloat(self.offset / rh);
+        const last: usize = @min(n, @as(usize, @intFromFloat(@ceil((self.offset + v.h) / rh))) + 1);
+        var i = first;
+        while (i < last) : (i += 1) {
+            const node = self.rows.items[i];
+            const y = v.y + @as(f32, @floatFromInt(i)) * rh - self.offset;
+            const row: gfx.Rect = .{ .x = v.x + inset_x, .y = y + 2, .w = v.w - 2 * inset_x - t.scrollbar_size, .h = rh - 4 };
+            const sel = self.selected == node;
+            const hot = self.hot == i and enabled;
+            if (hot) {
+                c.fillRoundRect(row, t.radius, if (sel) t.subtle_selected.lerp(t.subtle_hover, 0.5) else t.subtle_hover);
+            } else if (sel) {
+                c.fillRoundRect(row, t.radius, t.subtle_selected);
+            }
+            if (sel) {
+                const pill_h = @min(16, row.h - 8);
+                c.fillRoundRect(.{ .x = row.x, .y = row.y + (row.h - pill_h) / 2, .w = 3, .h = pill_h }, 1.5, if (enabled) t.accent else t.text_disabled);
+            }
+            const cx = self.chevronX(node);
+            const fg = if (enabled) t.text else t.text_disabled;
+            if (node.hasChildren()) drawChevron(c, .{ .x = cx + chevron_w / 2, .y = y + rh / 2 }, node.expanded, if (enabled) t.text_muted else t.text_disabled);
+            const tx = cx + chevron_w + 4;
+            var layout = gfx.TextLayout.init(ctx.ui.textSystem(), node.text, t.body, .{ .max_width = @max(0, row.right() - tx - 8), .ellipsis = true }) catch continue;
+            defer layout.deinit();
+            const s = layout.size();
+            c.drawText(&layout, .{ .x = tx, .y = y + (rh - s.h) / 2 }, fg);
+            if (sel and w.flags.focused and ctx.ui.focus_visible and ctx.ui.window_focused) {
+                c.strokeRoundRect(row, t.radius, t.focus_ring, 1);
+            }
+        }
+        if (self.selected == null) ctx.focusRing(w, b, t.radius);
+    }
+
+    fn event(w: *Widget, ctx: *core.EventContext, e: core.Event) void {
+        const self = w.as(TreeView);
+        if (!ctx.isTargetOrBubble()) return;
+        switch (e) {
+            .pointer_move => |m| {
+                const r = self.rowAt(m.pos);
+                if (r != self.hot) {
+                    self.hot = r;
+                    w.invalidate();
+                }
+            },
+            .pointer_leave => {
+                self.hot = null;
+                w.invalidate();
+            },
+            .pointer_down => |b| {
+                if (b.button != .left or ctx.target != w) return;
+                const i = self.rowAt(b.pos) orelse return;
+                const node = self.rows.items[i];
+                ctx.handle();
+                const cx = self.chevronX(node);
+                if (node.hasChildren() and b.pos.x >= cx and b.pos.x < cx + chevron_w) {
+                    self.setExpanded(node, !node.expanded);
+                    return;
+                }
+                self.userSelect(node);
+                if (b.clicks == 2) {
+                    if (node.hasChildren()) self.setExpanded(node, !node.expanded);
+                    self.on_activate.call(self);
+                }
+            },
+            .wheel => |wh| {
+                const before = self.offset;
+                self.setOffset(self.offset - wh.delta.y * 3 * self.rowHeight());
+                if (self.offset != before) {
+                    self.hot = self.rowAt(wh.pos);
+                    ctx.handle();
+                }
+            },
+            .key_down => |k| self.keyDown(ctx, k),
+            .text => |cp| self.typeAhead(ctx, cp),
+            .timer => |id| if (id == self.search_timer) {
+                if (w.ui) |ui| ui.stopTimer(id);
+                self.search_timer = 0;
+                self.search_len = 0;
+            },
+            .focus_in, .focus_out => w.invalidate(),
+            else => {},
+        }
+    }
+
+    fn pageRows(self: *const TreeView) usize {
+        return @max(1, @as(usize, @intFromFloat(self.viewRect().h / self.rowHeight())) -| 1);
+    }
+
+    fn keyDown(self: *TreeView, ctx: *core.EventContext, k: platform.KeyEvent) void {
+        if (!k.mods.only(.none)) return;
+        self.flatten();
+        const n = self.rows.items.len;
+        if (n == 0) return;
+        const cur_row = if (self.selected) |s| self.rowOf(s) else null;
+        const cur = cur_row orelse 0;
+        const has = cur_row != null;
+        const target: ?usize = switch (k.key) {
+            .up => if (has) cur -| 1 else 0,
+            .down => if (has) @min(n - 1, cur + 1) else 0,
+            .home => 0,
+            .end => n - 1,
+            .page_up => cur -| self.pageRows(),
+            .page_down => @min(n - 1, cur + self.pageRows()),
+            else => null,
+        };
+        if (target) |i| {
+            self.userSelect(self.rows.items[i]);
+            ctx.handle();
+            return;
+        }
+        const node = self.selected orelse return;
+        switch (k.key) {
+            .right => {
+                if (node.hasChildren() and !node.expanded) {
+                    self.setExpanded(node, true);
+                } else if (node.expanded and node.children.items.len > 0) {
+                    self.userSelect(node.children.items[0]);
+                }
+                ctx.handle();
+            },
+            .left => {
+                if (node.expanded) {
+                    self.setExpanded(node, false);
+                } else if (node.parent) |p| {
+                    self.userSelect(p);
+                }
+                ctx.handle();
+            },
+            .enter => {
+                self.on_activate.call(self);
+                ctx.handle();
+            },
+            else => {},
+        }
+    }
+
+    fn typeAhead(self: *TreeView, ctx: *core.EventContext, cp: u21) void {
+        if (cp < 0x20) return;
+        var buf: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(cp, &buf) catch return;
+        if (self.search_len + len > self.search.len) return;
+        @memcpy(self.search[self.search_len..][0..len], buf[0..len]);
+        self.search_len += len;
+        const ui = self.base.ui orelse return;
+        if (self.search_timer != 0) ui.stopTimer(self.search_timer);
+        self.search_timer = ui.startTimer(&self.base, 1000);
+        ctx.handle();
+
+        self.flatten();
+        const n = self.rows.items.len;
+        if (n == 0) return;
+        const prefix = self.search[0..self.search_len];
+        const cur = if (self.selected) |s| self.rowOf(s) orelse 0 else 0;
+        const start = if (self.search_len == len) cur + 1 else cur;
+        for (0..n) |j| {
+            const node = self.rows.items[(start + j) % n];
+            if (node.text.len >= prefix.len and std.ascii.eqlIgnoreCase(node.text[0..prefix.len], prefix)) {
+                self.userSelect(node);
+                return;
+            }
+        }
+    }
+
+    fn describe(_: *Widget) core.a11y.Info {
+        return .{ .role = .tree };
+    }
+};
+
+fn drawChevron(c: *gfx.Canvas, center: gfx.Point, down: bool, color: gfx.Color) void {
+    const s: gfx.Stroke = .{ .width = 1.25, .cap = .round };
+    if (down) {
+        c.drawLine(.{ .x = center.x - 4, .y = center.y - 2 }, .{ .x = center.x, .y = center.y + 2 }, color, s);
+        c.drawLine(.{ .x = center.x, .y = center.y + 2 }, .{ .x = center.x + 4, .y = center.y - 2 }, color, s);
+    } else {
+        c.drawLine(.{ .x = center.x - 2, .y = center.y - 4 }, .{ .x = center.x + 2, .y = center.y }, color, s);
+        c.drawLine(.{ .x = center.x + 2, .y = center.y }, .{ .x = center.x - 2, .y = center.y + 4 }, color, s);
+    }
+}

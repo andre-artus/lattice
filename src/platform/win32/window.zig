@@ -1,0 +1,711 @@
+//! A top-level Win32 window drawn with Direct2D through a flip-model swap chain.
+
+const std = @import("std");
+const types = @import("../../gfx/types.zig");
+const event = @import("../event.zig");
+const base = @import("bindings/base.zig");
+const u = @import("bindings/user32.zig");
+const d2d = @import("bindings/d2d.zig");
+const dxgi = @import("bindings/dxgi.zig");
+const imm = @import("bindings/imm32.zig");
+const keys = @import("keys.zig");
+const root = @import("root.zig");
+const Canvas = @import("canvas.zig").Canvas;
+
+const Point = types.Point;
+const Size = types.Size;
+const Rect = types.Rect;
+const Platform = root.Platform;
+const Handler = root.Handler;
+const Event = root.Event;
+
+pub const Window = struct {
+    platform: *Platform,
+    handler: Handler,
+    hwnd: ?u.HWND = null,
+    swap_chain: ?*dxgi.SwapChain1 = null,
+    target: ?*d2d.Bitmap1 = null,
+    dpi: u32 = 96,
+    width_px: u32 = 0,
+    height_px: u32 = 0,
+    min_size: Size = .{},
+    style: u32 = u.WS_OVERLAPPEDWINDOW,
+    ex_style: u32 = u.WS_EX_NOREDIRECTIONBITMAP,
+    kind: Kind = .normal,
+    owner: ?*Window = null,
+    cursor: event.Cursor = .arrow,
+    buttons: event.Buttons = .{},
+    tracking_leave: bool = false,
+    high_surrogate: u16 = 0,
+    dark: bool = false,
+    painting: bool = false,
+    ime_enabled: bool = true,
+    composing: bool = false,
+    /// The caret in client DIPs, for placing the IME's candidate window.
+    ime_caret: Rect = .{},
+    /// Mouse input falls through to the window below (tooltips).
+    click_through: bool = false,
+
+    pub const Kind = enum {
+        normal,
+        /// Borderless, never activated, owned by `owner` (menus, drop-downs, tooltips).
+        popup,
+        /// A captioned window owned by `owner`, centred over it (modal dialogs).
+        dialog,
+    };
+
+    pub const Options = struct {
+        title: []const u8 = "lattice",
+        /// Client size in DIPs.
+        width: f32 = 800,
+        height: f32 = 600,
+        min_width: f32 = 0,
+        min_height: f32 = 0,
+        resizable: bool = true,
+        kind: Kind = .normal,
+        /// Required for popups and dialogs.
+        owner: ?*Window = null,
+        /// Mouse input falls through to the window below (tooltips).
+        click_through: bool = false,
+    };
+
+    /// Creates a hidden window; call show() when ready. The handler may receive events
+    /// (resized, paint) before this returns. The window frees itself after its `destroyed`
+    /// event.
+    pub fn create(p: *Platform, opts: Options, handler: Handler) !*Window {
+        const popup = opts.kind == .popup;
+        const dialog = opts.kind == .dialog;
+        if ((popup or dialog) and (opts.owner == null or opts.owner.?.hwnd == null)) return error.NeedsOwner;
+        const dialog_style: u32 = u.WS_POPUP | u.WS_CAPTION | u.WS_SYSMENU | (if (opts.resizable) @as(u32, u.WS_THICKFRAME) else 0);
+        const self = try p.gpa.create(Window);
+        self.* = .{
+            .platform = p,
+            .handler = handler,
+            .min_size = .{ .w = opts.min_width, .h = opts.min_height },
+            .style = if (popup) u.WS_POPUP else if (dialog) dialog_style else if (opts.resizable) u.WS_OVERLAPPEDWINDOW else u.WS_OVERLAPPEDWINDOW & ~@as(u32, u.WS_THICKFRAME | u.WS_MAXIMIZEBOX),
+            .ex_style = if (popup)
+                u.WS_EX_NOREDIRECTIONBITMAP | u.WS_EX_TOOLWINDOW | u.WS_EX_NOACTIVATE
+            else if (dialog)
+                u.WS_EX_NOREDIRECTIONBITMAP | u.WS_EX_DLGMODALFRAME
+            else
+                u.WS_EX_NOREDIRECTIONBITMAP,
+            .click_through = opts.click_through,
+            .kind = opts.kind,
+            .owner = opts.owner,
+            .dark = p.isDarkMode(),
+        };
+        p.addWindow(self) catch |e| {
+            p.gpa.destroy(self);
+            return e;
+        };
+        const title = base.wide(p.gpa, opts.title, null) catch |e| {
+            p.removeWindow(self);
+            p.gpa.destroy(self);
+            return e;
+        };
+        defer p.gpa.free(title);
+
+        // From here on WM_NCDESTROY owns `self`.
+        const class = if (popup) Platform.popup_class_name else Platform.class_name;
+        const pos: i32 = if (popup) 0 else u.CW_USEDEFAULT;
+        const parent = if (opts.owner) |o| o.hwnd else null;
+        const hwnd = u.CreateWindowExW(self.ex_style, class, title, self.style, pos, pos, pos, pos, parent, null, p.hinstance, self) orelse {
+            if (self.hwnd == null) {
+                p.removeWindow(self);
+                p.gpa.destroy(self);
+            }
+            return error.CreateWindowFailed;
+        };
+        self.dpi = if (popup) opts.owner.?.dpi else u.GetDpiForWindow(hwnd);
+        if (!popup) self.applyTitleBarTheme();
+        const outer = self.outerSize(opts.width, opts.height);
+        if (dialog) {
+            // Centred over the owner.
+            var or_: u.RECT = undefined;
+            _ = u.GetWindowRect(opts.owner.?.hwnd.?, &or_);
+            const x = or_.left + @divTrunc(or_.right - or_.left - outer.x, 2);
+            const y = or_.top + @divTrunc(or_.bottom - or_.top - outer.y, 2);
+            _ = u.SetWindowPos(hwnd, null, x, @max(or_.top, y), outer.x, outer.y, u.SWP_NOZORDER | u.SWP_NOACTIVATE);
+        } else {
+            _ = u.SetWindowPos(hwnd, null, 0, 0, outer.x, outer.y, u.SWP_NOMOVE | u.SWP_NOZORDER | u.SWP_NOACTIVATE);
+        }
+        return self;
+    }
+
+    /// Closes the window without asking (no close_requested event).
+    pub fn destroy(self: *Window) void {
+        if (self.hwnd) |h| _ = u.DestroyWindow(h);
+    }
+
+    /// Asks the window to close, as if the user clicked its close button.
+    pub fn close(self: *Window) void {
+        if (self.hwnd) |h| _ = u.PostMessageW(h, u.WM_CLOSE, 0, 0);
+    }
+
+    pub fn show(self: *Window) void {
+        if (self.hwnd) |h| _ = u.ShowWindow(h, if (self.kind == .popup) u.SW_SHOWNOACTIVATE else u.SW_SHOW);
+        if (self.kind == .dialog) self.activate();
+    }
+
+    pub fn hide(self: *Window) void {
+        if (self.hwnd) |h| _ = u.ShowWindow(h, u.SW_HIDE);
+    }
+
+    /// A disabled window gets no mouse or keyboard input (its modal dialog is open).
+    pub fn setEnabled(self: *Window, on: bool) void {
+        if (self.hwnd) |h| _ = u.EnableWindow(h, @intFromBool(on));
+    }
+
+    pub fn isEnabled(self: *const Window) bool {
+        return if (self.hwnd) |h| u.IsWindowEnabled(h) != 0 else false;
+    }
+
+    /// Brings the window to the front with keyboard focus.
+    pub fn activate(self: *Window) void {
+        if (self.hwnd) |h| _ = u.SetForegroundWindow(h);
+    }
+
+    pub fn isVisible(self: *const Window) bool {
+        return if (self.hwnd) |h| u.IsWindowVisible(h) != 0 else false;
+    }
+
+    /// Sends `timer` events with `id` every `ms` milliseconds until stopTimer (restarting
+    /// an id resets its period).
+    pub fn startTimer(self: *Window, id: usize, ms: u32) void {
+        if (self.hwnd) |h| _ = u.SetTimer(h, id, @max(ms, 10), null);
+    }
+
+    pub fn stopTimer(self: *Window, id: usize) void {
+        if (self.hwnd) |h| _ = u.KillTimer(h, id);
+    }
+
+    /// Shows this popup next to `anchor` (in its owner's client DIPs): below it if there's
+    /// room on that monitor, else above, else on the roomier side, shortened. Returns the
+    /// client size (DIPs) it got.
+    pub fn showPopup(self: *Window, anchor: Rect, size: Size, placement: event.Placement) Size {
+        const hwnd = self.hwnd orelse return size;
+        const owner = self.owner orelse return size;
+        const owner_hwnd = owner.hwnd orelse return size;
+        const os = owner.scale();
+        var tl: u.POINT = .{ .x = @intFromFloat(@round(anchor.x * os)), .y = @intFromFloat(@round(anchor.y * os)) };
+        _ = u.ClientToScreen(owner_hwnd, &tl);
+        const a: u.RECT = .{
+            .left = tl.x,
+            .top = tl.y,
+            .right = tl.x + @as(i32, @intFromFloat(@round(anchor.w * os))),
+            .bottom = tl.y + @as(i32, @intFromFloat(@round(anchor.h * os))),
+        };
+        var work: u.RECT = .{ .left = -100000, .top = -100000, .right = 100000, .bottom = 100000 };
+        var dpi = owner.dpi;
+        if (u.MonitorFromRect(&a, u.MONITOR_DEFAULTTONEAREST)) |mon| {
+            var mi: u.MONITORINFO = .{};
+            if (u.GetMonitorInfoW(mon, &mi) != 0) work = mi.rcWork;
+            var dx: u32 = 0;
+            var dy: u32 = 0;
+            if (base.succeeded(u.GetDpiForMonitor(mon, u.MDT_EFFECTIVE_DPI, &dx, &dy)) and dx > 0) dpi = dx;
+        }
+        if (dpi != self.dpi) {
+            self.dpi = dpi;
+            self.releaseSurfaces(false);
+            self.send(.{ .scale_changed = self.scale() });
+        }
+        const s = self.scale();
+        const w: i32 = @intFromFloat(@round(size.w * s));
+        var h: i32 = @intFromFloat(@round(size.h * s));
+        var x: i32 = undefined;
+        var y: i32 = undefined;
+        switch (placement) {
+            .below => {
+                const below = work.bottom - a.bottom;
+                const above = a.top - work.top;
+                y = a.bottom;
+                if (h <= below) {
+                    y = a.bottom;
+                } else if (h <= above) {
+                    y = a.top - h;
+                } else if (below >= above) {
+                    h = below;
+                } else {
+                    h = above;
+                    y = a.top - h;
+                }
+                x = @max(work.left, @min(a.left, work.right - w));
+            },
+            .right => {
+                x = if (a.right + w <= work.right) a.right else @max(work.left, a.left - w);
+                h = @min(h, work.bottom - work.top);
+                y = @max(work.top, @min(a.top, work.bottom - h));
+            },
+        }
+        _ = u.SetWindowPos(hwnd, null, x, y, w, h, u.SWP_NOACTIVATE | u.SWP_SHOWWINDOW);
+        return self.clientSize();
+    }
+
+    // ------------------------------------------------------------ input method
+
+    /// Turns the input method on (a text field has focus) or off.
+    pub fn setImeEnabled(self: *Window, on: bool) void {
+        if (on == self.ime_enabled) return;
+        self.ime_enabled = on;
+        if (self.hwnd) |h| _ = imm.ImmAssociateContextEx(h, null, if (on) imm.IACE_DEFAULT else 0);
+    }
+
+    /// Where the caret is (client DIPs), so candidate lists open next to it.
+    pub fn setImeCaret(self: *Window, r: Rect) void {
+        if (std.meta.eql(r, self.ime_caret)) return;
+        self.ime_caret = r;
+        if (self.composing) self.applyImePosition();
+    }
+
+    /// Commits any composition in progress (its text arrives as `text` events).
+    pub fn finishIme(self: *Window) void {
+        if (!self.composing) return;
+        const hwnd = self.hwnd orelse return;
+        const himc = imm.ImmGetContext(hwnd) orelse return;
+        defer _ = imm.ImmReleaseContext(hwnd, himc);
+        _ = imm.ImmNotifyIME(himc, imm.NI_COMPOSITIONSTR, imm.CPS_COMPLETE, 0);
+    }
+
+    fn applyImePosition(self: *Window) void {
+        const hwnd = self.hwnd orelse return;
+        const himc = imm.ImmGetContext(hwnd) orelse return;
+        defer _ = imm.ImmReleaseContext(hwnd, himc);
+        const s = self.scale();
+        const r = self.ime_caret;
+        const x: i32 = @intFromFloat(@round(r.x * s));
+        const top: i32 = @intFromFloat(@round(r.y * s));
+        const bottom: i32 = @intFromFloat(@round((r.y + r.h) * s));
+        const cf: imm.COMPOSITIONFORM = .{ .dwStyle = imm.CFS_POINT, .ptCurrentPos = .{ .x = x, .y = top }, .rcArea = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 } };
+        _ = imm.ImmSetCompositionWindow(himc, &cf);
+        const cand: imm.CANDIDATEFORM = .{
+            .dwIndex = 0,
+            .dwStyle = imm.CFS_EXCLUDE,
+            .ptCurrentPos = .{ .x = x, .y = bottom },
+            .rcArea = .{ .left = x, .top = top, .right = x + 1, .bottom = bottom },
+        };
+        _ = imm.ImmSetCandidateWindow(himc, &cand);
+    }
+
+    fn imeString(gpa: std.mem.Allocator, himc: imm.HIMC, which: u32) ![]u16 {
+        const bytes = imm.ImmGetCompositionStringW(himc, which, null, 0);
+        if (bytes <= 0) return gpa.alloc(u16, 0);
+        const buf = try gpa.alloc(u16, @as(usize, @intCast(bytes)) / 2);
+        errdefer gpa.free(buf);
+        _ = imm.ImmGetCompositionStringW(himc, which, buf.ptr, @intCast(buf.len * 2));
+        return buf;
+    }
+
+    fn imeComposition(self: *Window, hwnd: u.HWND, lp: u.LPARAM) void {
+        const himc = imm.ImmGetContext(hwnd) orelse return;
+        defer _ = imm.ImmReleaseContext(hwnd, himc);
+        const flags: u32 = @truncate(@as(usize, @bitCast(lp)));
+        const gpa = self.platform.gpa;
+
+        if (flags & imm.GCS_RESULTSTR != 0) {
+            if (imeString(gpa, himc, imm.GCS_RESULTSTR)) |s16| {
+                defer gpa.free(s16);
+                var i: usize = 0;
+                while (i < s16.len) : (i += 1) {
+                    var cp: u21 = s16[i];
+                    if (cp >= 0xD800 and cp <= 0xDBFF and i + 1 < s16.len) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (s16[i + 1] -% 0xDC00);
+                        i += 1;
+                    }
+                    if (cp >= 0x20 and cp != 0x7F) self.send(.{ .text = cp });
+                }
+            } else |_| {}
+        }
+
+        if (flags & imm.GCS_COMPSTR != 0) blk: {
+            const s16 = imeString(gpa, himc, imm.GCS_COMPSTR) catch break :blk;
+            defer gpa.free(s16);
+            var map: std.ArrayList(u32) = .empty;
+            defer map.deinit(gpa);
+            const text = base.narrowMap(gpa, s16, &map) catch break :blk;
+            defer gpa.free(text);
+            var cursor: usize = s16.len;
+            if (flags & imm.GCS_CURSORPOS != 0) {
+                const c = imm.ImmGetCompositionStringW(himc, imm.GCS_CURSORPOS, null, 0);
+                if (c >= 0) cursor = @min(s16.len, @as(usize, @intCast(c)));
+            }
+            var t0: usize = 0;
+            var t1: usize = 0;
+            if (flags & imm.GCS_COMPATTR != 0) {
+                const n = imm.ImmGetCompositionStringW(himc, imm.GCS_COMPATTR, null, 0);
+                if (n > 0) if (gpa.alloc(u8, @intCast(n))) |attrs| {
+                    defer gpa.free(attrs);
+                    _ = imm.ImmGetCompositionStringW(himc, imm.GCS_COMPATTR, attrs.ptr, @intCast(n));
+                    var first: ?usize = null;
+                    for (attrs, 0..) |a, i| if (a == imm.ATTR_TARGET_CONVERTED or a == imm.ATTR_TARGET_NOTCONVERTED) {
+                        if (first == null) first = i;
+                        t1 = i + 1;
+                    };
+                    if (first) |f| t0 = f;
+                    t0 = @min(t0, s16.len);
+                    t1 = @min(t1, s16.len);
+                } else |_| {};
+            }
+            self.send(.{ .ime_composition = .{
+                .text = text,
+                .caret = map.items[cursor],
+                .target_start = map.items[t0],
+                .target_end = map.items[t1],
+            } });
+        } else if (flags & imm.GCS_RESULTSTR != 0 or flags == 0) {
+            self.send(.{ .ime_composition = .{ .text = "", .caret = 0 } });
+        }
+        self.applyImePosition();
+    }
+
+    /// Schedules a repaint.
+    pub fn invalidate(self: *Window) void {
+        if (self.painting) return;
+        if (self.hwnd) |h| _ = u.InvalidateRect(h, null, base.FALSE);
+    }
+
+    pub fn setTitle(self: *Window, title: []const u8) !void {
+        const w = try base.wide(self.platform.gpa, title, null);
+        defer self.platform.gpa.free(w);
+        if (self.hwnd) |h| _ = u.SetWindowTextW(h, w);
+    }
+
+    /// DIPs to physical pixels (1.0 at 96 dpi).
+    pub fn scale(self: *const Window) f32 {
+        return @as(f32, @floatFromInt(self.dpi)) / 96;
+    }
+
+    /// The client area in DIPs.
+    pub fn clientSize(self: *const Window) Size {
+        const s = self.scale();
+        return .{ .w = @as(f32, @floatFromInt(self.width_px)) / s, .h = @as(f32, @floatFromInt(self.height_px)) / s };
+    }
+
+    /// The cursor shown over the client area.
+    pub fn setCursor(self: *Window, c: event.Cursor) void {
+        if (self.cursor == c) return;
+        self.cursor = c;
+        _ = u.SetCursor(self.platform.cursorHandle(c));
+    }
+
+    /// The window currently uses dark mode (follows the OS setting).
+    pub fn isDark(self: *const Window) bool {
+        return self.dark;
+    }
+
+    // ------------------------------------------------------------ rendering
+
+    fn render(self: *Window) void {
+        if (self.width_px == 0 or self.height_px == 0 or self.hwnd == null) return;
+        const p = self.platform;
+        const dev = p.gpu() catch return;
+        self.ensureSurfaces(dev) catch |e| {
+            if (e == error.DeviceLost) p.deviceLost();
+            return;
+        };
+
+        const dc = dev.dc;
+        dc.setTarget(self.target.?.image());
+        dc.setDpi(@floatFromInt(self.dpi));
+        dc.beginDraw();
+        dc.setTransform(.identity);
+        var c: Canvas = .{
+            .dc = dc,
+            .brush = dev.brush,
+            .factory = p.d2d_factory,
+            .strokes = &p.strokes,
+            .scale = self.scale(),
+        };
+        self.painting = true;
+        self.handler.call(self, .{ .paint = &c });
+        self.painting = false;
+        c.reset();
+        const drawn = dc.endDraw();
+        dc.setTarget(null);
+        drawn catch |e| {
+            if (e == error.RecreateTarget) p.deviceLost();
+            return;
+        };
+        self.swap_chain.?.present(1) catch |e| {
+            if (e == error.DeviceLost) p.deviceLost();
+        };
+    }
+
+    fn ensureSurfaces(self: *Window, dev: *Platform.Devices) !void {
+        if (self.swap_chain == null) {
+            self.swap_chain = try dev.dxgi_factory.createSwapChainForHwnd(dev.d3d, self.hwnd.?, .{
+                .width = self.width_px,
+                .height = self.height_px,
+            });
+        }
+        if (self.target == null) {
+            const surface = try self.swap_chain.?.backBuffer();
+            defer base.release(surface);
+            self.target = try dev.dc.createTargetFromSurface(surface, @floatFromInt(self.dpi));
+        }
+    }
+
+    /// Drops the target bitmap (and with `all`, the swap chain).
+    pub fn releaseSurfaces(self: *Window, all: bool) void {
+        base.releaseOpt(&self.target);
+        if (all) base.releaseOpt(&self.swap_chain);
+    }
+
+    fn resize(self: *Window, w: u32, h: u32) void {
+        if (w == self.width_px and h == self.height_px) return;
+        self.width_px = w;
+        self.height_px = h;
+        self.releaseSurfaces(false);
+        if (self.swap_chain) |sc| sc.resize(w, h) catch self.platform.deviceLost();
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn outerSize(self: *const Window, w: f32, h: f32) u.POINT {
+        const s = self.scale();
+        var r: u.RECT = .{ .left = 0, .top = 0, .right = @intFromFloat(@round(w * s)), .bottom = @intFromFloat(@round(h * s)) };
+        _ = u.AdjustWindowRectExForDpi(&r, self.style, base.FALSE, self.ex_style, self.dpi);
+        return .{ .x = r.right - r.left, .y = r.bottom - r.top };
+    }
+
+    fn applyTitleBarTheme(self: *Window) void {
+        const hwnd = self.hwnd orelse return;
+        const on: base.BOOL = @intFromBool(self.dark);
+        if (!base.succeeded(u.DwmSetWindowAttribute(hwnd, u.DWMWA_USE_IMMERSIVE_DARK_MODE, &on, @sizeOf(base.BOOL))))
+            _ = u.DwmSetWindowAttribute(hwnd, u.DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, &on, @sizeOf(base.BOOL));
+    }
+
+    fn dipPoint(self: *const Window, x: i32, y: i32) Point {
+        const s = self.scale();
+        return .{ .x = @as(f32, @floatFromInt(x)) / s, .y = @as(f32, @floatFromInt(y)) / s };
+    }
+
+    fn send(self: *Window, e: Event) void {
+        self.handler.call(self, e);
+    }
+
+    // ------------------------------------------------------------ messages
+
+    fn handle(self: *Window, hwnd: u.HWND, msg: u32, wp: u.WPARAM, lp: u.LPARAM) ?u.LRESULT {
+        switch (msg) {
+            u.WM_SIZE => {
+                if (wp == u.SIZE_MINIMIZED) return 0;
+                self.resize(u.loword(lp), u.hiword(lp));
+                self.send(.{ .resized = self.clientSize() });
+                // Drawing now (not on WM_PAINT) keeps live resizing smooth.
+                self.render();
+                return 0;
+            },
+            u.WM_PAINT => {
+                _ = u.ValidateRect(hwnd, null);
+                self.render();
+                return 0;
+            },
+            u.WM_ERASEBKGND => return 1,
+            u.WM_CLOSE => {
+                var cancel = false;
+                self.send(.{ .close_requested = &cancel });
+                if (!cancel) _ = u.DestroyWindow(hwnd);
+                return 0;
+            },
+            u.WM_DESTROY => {
+                self.send(.destroyed);
+                self.releaseSurfaces(true);
+                self.platform.removeWindow(self);
+                var normal: usize = 0;
+                for (self.platform.windows.items) |w| {
+                    if (w.kind == .normal) normal += 1;
+                }
+                if (normal == 0) u.PostQuitMessage(0);
+                return 0;
+            },
+            u.WM_MOVE => {
+                self.send(.moved);
+                return 0;
+            },
+            u.WM_MOUSEACTIVATE => if (self.kind == .popup) return u.MA_NOACTIVATE else return null,
+            u.WM_NCHITTEST => if (self.click_through) return u.HTTRANSPARENT else return null,
+            u.WM_TIMER => {
+                self.send(.{ .timer = wp });
+                return 0;
+            },
+            u.WM_DPICHANGED => {
+                self.dpi = u.loword(wp);
+                self.releaseSurfaces(false);
+                if (self.kind == .popup) {
+                    // Popups are placed by showPopup; keep their position.
+                    self.send(.{ .scale_changed = self.scale() });
+                    self.invalidate();
+                    return 0;
+                }
+                const r: *const u.RECT = @ptrFromInt(@as(usize, @bitCast(lp)));
+                _ = u.SetWindowPos(hwnd, null, r.left, r.top, r.right - r.left, r.bottom - r.top, u.SWP_NOZORDER | u.SWP_NOACTIVATE);
+                self.send(.{ .scale_changed = self.scale() });
+                self.invalidate();
+                return 0;
+            },
+            u.WM_GETMINMAXINFO => {
+                if (self.min_size.w > 0 or self.min_size.h > 0) {
+                    const mmi: *u.MINMAXINFO = @ptrFromInt(@as(usize, @bitCast(lp)));
+                    const outer = self.outerSize(self.min_size.w, self.min_size.h);
+                    mmi.ptMinTrackSize = outer;
+                }
+                return 0;
+            },
+            u.WM_SETTINGCHANGE => {
+                if (lp != 0) {
+                    const s: [*:0]const u16 = @ptrFromInt(@as(usize, @bitCast(lp)));
+                    if (std.mem.eql(u16, std.mem.span(s), base.L("ImmersiveColorSet"))) {
+                        const dark = self.platform.isDarkMode();
+                        if (dark != self.dark) {
+                            self.dark = dark;
+                            self.applyTitleBarTheme();
+                            self.send(.{ .theme_changed = dark });
+                            self.invalidate();
+                        }
+                    }
+                }
+                return null;
+            },
+            u.WM_SETCURSOR => {
+                if (u.loword(lp) == u.HTCLIENT) {
+                    _ = u.SetCursor(self.platform.cursorHandle(self.cursor));
+                    return 1;
+                }
+                return null;
+            },
+            u.WM_SETFOCUS, u.WM_KILLFOCUS => {
+                self.send(.{ .focus_changed = msg == u.WM_SETFOCUS });
+                return 0;
+            },
+
+            // -------------------------------------------------------- mouse
+            u.WM_MOUSEMOVE => {
+                if (!self.tracking_leave) {
+                    var tme: u.TRACKMOUSEEVENT = .{ .dwFlags = u.TME_LEAVE, .hwndTrack = hwnd };
+                    self.tracking_leave = u.TrackMouseEvent(&tme) != 0;
+                }
+                self.send(.{ .pointer_move = .{ .pos = self.dipPoint(u.xParam(lp), u.yParam(lp)), .mods = keys.mods(), .buttons = self.buttons } });
+                return 0;
+            },
+            u.WM_MOUSELEAVE => {
+                self.tracking_leave = false;
+                self.send(.pointer_leave);
+                return 0;
+            },
+            u.WM_LBUTTONDOWN, u.WM_RBUTTONDOWN, u.WM_MBUTTONDOWN, u.WM_XBUTTONDOWN, u.WM_LBUTTONDBLCLK, u.WM_RBUTTONDBLCLK, u.WM_MBUTTONDBLCLK, u.WM_XBUTTONDBLCLK => {
+                const b = mouseButton(msg, wp);
+                if (!self.buttons.any()) _ = u.SetCapture(hwnd);
+                self.buttons.set(b, true);
+                const dbl = msg == u.WM_LBUTTONDBLCLK or msg == u.WM_RBUTTONDBLCLK or msg == u.WM_MBUTTONDBLCLK or msg == u.WM_XBUTTONDBLCLK;
+                self.send(.{ .pointer_down = .{ .pos = self.dipPoint(u.xParam(lp), u.yParam(lp)), .button = b, .mods = keys.mods(), .clicks = if (dbl) 2 else 1 } });
+                return if (msg == u.WM_XBUTTONDOWN or msg == u.WM_XBUTTONDBLCLK) 1 else 0;
+            },
+            u.WM_LBUTTONUP, u.WM_RBUTTONUP, u.WM_MBUTTONUP, u.WM_XBUTTONUP => {
+                const b = mouseButton(msg, wp);
+                self.buttons.set(b, false);
+                if (!self.buttons.any()) _ = u.ReleaseCapture();
+                self.send(.{ .pointer_up = .{ .pos = self.dipPoint(u.xParam(lp), u.yParam(lp)), .button = b, .mods = keys.mods() } });
+                return if (msg == u.WM_XBUTTONUP) 1 else 0;
+            },
+            u.WM_CAPTURECHANGED => {
+                if (lp != @as(isize, @bitCast(@intFromPtr(hwnd)))) self.buttons = .{};
+                return 0;
+            },
+            u.WM_MOUSEWHEEL, u.WM_MOUSEHWHEEL => {
+                const notches = @as(f32, @floatFromInt(@as(i16, @bitCast(u.hiword(wp))))) / u.WHEEL_DELTA;
+                var pt: u.POINT = .{ .x = u.xParam(lp), .y = u.yParam(lp) }; // screen coordinates
+                _ = u.ScreenToClient(hwnd, &pt);
+                const delta: Point = if (msg == u.WM_MOUSEWHEEL) .{ .y = notches } else .{ .x = notches };
+                self.send(.{ .wheel = .{ .pos = self.dipPoint(pt.x, pt.y), .delta = delta, .mods = keys.mods() } });
+                return 0;
+            },
+
+            // -------------------------------------------------------- keyboard
+            u.WM_KEYDOWN, u.WM_SYSKEYDOWN => {
+                const repeat = (@as(usize, @bitCast(lp)) >> 30) & 1 != 0;
+                self.send(.{ .key_down = .{ .key = keys.fromVk(wp), .mods = keys.mods(), .repeat = repeat } });
+                // Let Windows see Alt+F4, Alt+Space and friends.
+                return if (msg == u.WM_SYSKEYDOWN) null else 0;
+            },
+            u.WM_KEYUP, u.WM_SYSKEYUP => {
+                self.send(.{ .key_up = .{ .key = keys.fromVk(wp), .mods = keys.mods() } });
+                return if (msg == u.WM_SYSKEYUP) null else 0;
+            },
+            u.WM_CHAR => {
+                const unit: u16 = @truncate(wp);
+                var cp: u21 = unit;
+                if (unit >= 0xD800 and unit <= 0xDBFF) {
+                    self.high_surrogate = unit;
+                    return 0;
+                } else if (unit >= 0xDC00 and unit <= 0xDFFF) {
+                    if (self.high_surrogate == 0) return 0;
+                    cp = 0x10000 + ((@as(u21, self.high_surrogate) - 0xD800) << 10) + (unit - 0xDC00);
+                }
+                self.high_surrogate = 0;
+                if (cp >= 0x20 and cp != 0x7F) self.send(.{ .text = cp });
+                return 0;
+            },
+            // Alt+letter: no menu bar yet, so swallow it (DefWindowProc would beep).
+            u.WM_SYSCHAR => return 0,
+            // Alt or F10 alone would open the window menu; lattice's menu bar handles them
+            // (Ui.menuKey). Alt+Space still opens the window menu.
+            u.WM_SYSCOMMAND => if ((wp & 0xFFF0) == u.SC_KEYMENU and lp == 0) return 0 else return null,
+
+            // -------------------------------------------------------- input method
+            u.WM_IME_SETCONTEXT => {
+                // We draw the composition inline: hide the IME's own composition window.
+                const l: u.LPARAM = if (wp != 0) @bitCast(@as(usize, @bitCast(lp)) & ~@as(usize, imm.ISC_SHOWUICOMPOSITIONWINDOW)) else lp;
+                return u.DefWindowProcW(hwnd, msg, wp, l);
+            },
+            u.WM_IME_STARTCOMPOSITION => {
+                self.composing = true;
+                self.applyImePosition();
+                return 0;
+            },
+            u.WM_IME_COMPOSITION => {
+                self.imeComposition(hwnd, lp);
+                return 0;
+            },
+            u.WM_IME_ENDCOMPOSITION => {
+                self.composing = false;
+                self.send(.ime_end);
+                return 0;
+            },
+            // Results were taken from WM_IME_COMPOSITION already.
+            u.WM_IME_CHAR => return 0,
+            else => return null,
+        }
+    }
+};
+
+fn mouseButton(msg: u32, wp: u.WPARAM) event.MouseButton {
+    return switch (msg) {
+        u.WM_LBUTTONDOWN, u.WM_LBUTTONUP, u.WM_LBUTTONDBLCLK => .left,
+        u.WM_RBUTTONDOWN, u.WM_RBUTTONUP, u.WM_RBUTTONDBLCLK => .right,
+        u.WM_MBUTTONDOWN, u.WM_MBUTTONUP, u.WM_MBUTTONDBLCLK => .middle,
+        else => if (u.hiword(wp) == u.XBUTTON1) .back else .forward,
+    };
+}
+
+pub fn wndProc(hwnd: u.HWND, msg: u32, wp: u.WPARAM, lp: u.LPARAM) callconv(.winapi) u.LRESULT {
+    if (msg == u.WM_NCCREATE) {
+        const cs: *const u.CREATESTRUCTW = @ptrFromInt(@as(usize, @bitCast(lp)));
+        const self: *Window = @ptrCast(@alignCast(cs.lpCreateParams.?));
+        self.hwnd = hwnd;
+        _ = u.SetWindowLongPtrW(hwnd, u.GWLP_USERDATA, @bitCast(@intFromPtr(self)));
+        return u.DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    const ptr: usize = @bitCast(u.GetWindowLongPtrW(hwnd, u.GWLP_USERDATA));
+    if (ptr == 0) return u.DefWindowProcW(hwnd, msg, wp, lp);
+    const self: *Window = @ptrFromInt(ptr);
+
+    if (msg == u.WM_NCDESTROY) {
+        _ = u.SetWindowLongPtrW(hwnd, u.GWLP_USERDATA, 0);
+        const r = u.DefWindowProcW(hwnd, msg, wp, lp);
+        self.hwnd = null;
+        self.platform.gpa.destroy(self);
+        return r;
+    }
+    if (self.handle(hwnd, msg, wp, lp)) |r| return r;
+    return u.DefWindowProcW(hwnd, msg, wp, lp);
+}
