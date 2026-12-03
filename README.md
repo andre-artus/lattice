@@ -101,6 +101,10 @@ rest of the standard control set, and the DataGrid.
   - High DPI: scroll offsets (grid, list, tree, scroll view) snap to whole device pixels
     through `Ui.snap`, so text and grid lines stay crisp at 125% or 175%. The grid snaps
     them again after a DPI change. Popups take the DPI of the monitor they open on.
+  - Popups draw their own shade inside their right and bottom edges (`Theme.popup_shadow`)
+    instead of using `CS_DROPSHADOW`. That avoids a system `SysShadow` window per popup,
+    which tools like `taskkill` can mistake for the app's window and which kernel exploits
+    have abused.
   - Dark mode: following the system setting at run time is covered by tests, as are
     explicit modes overriding it.
   - Performance: the `View` packs dense ranks of the sort keys into one u64 per row and

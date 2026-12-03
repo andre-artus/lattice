@@ -80,7 +80,6 @@ pub const Platform = struct {
         if (u.RegisterClassExW(&wc) == 0) return error.RegisterClassFailed;
         errdefer _ = u.UnregisterClassW(class_name, hinstance);
         var pc = wc;
-        pc.style |= u.CS_DROPSHADOW;
         pc.lpszClassName = popup_class_name;
         if (u.RegisterClassExW(&pc) == 0) return error.RegisterClassFailed;
         errdefer _ = u.UnregisterClassW(popup_class_name, hinstance);

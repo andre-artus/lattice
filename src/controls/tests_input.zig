@@ -346,6 +346,18 @@ test "combo box: open, pick with keys and clicks, light dismiss" {
     try expect(pop.visible and pop.kind == .popup);
     try expectEqual(@as(f32, 32), pop.popup_anchor.h); // anchored to the combo box
     try expectEqual(@as(f32, 3 * 32 + 8), pop.size.h);
+    // Popups draw their own shade (no CS_DROPSHADOW); the main window doesn't.
+    const shade = f.ui.theme.popup_shadow;
+    try pop.paint();
+    var shaded = false;
+    for (pop.last_frame.items) |cmd| {
+        if (cmd == .fill_rect and std.meta.eql(cmd.fill_rect.color, shade)) shaded = true;
+    }
+    try expect(shaded);
+    try f.ui.window.?.paint();
+    for (f.ui.window.?.last_frame.items) |cmd| {
+        try expect(!(cmd == .fill_rect and std.meta.eql(cmd.fill_rect.color, shade)));
+    }
 
     // Keys go to the combo box (its window has focus) and move the list's highlight.
     f.press(.down, .{});

@@ -50,6 +50,9 @@ pub const Theme = struct {
     scrollbar_thumb: Color,
     popup_bg: Color,
     popup_border: Color,
+    /// Drawn just inside a popup's right and bottom edges, so it stands off the window
+    /// below without a system drop shadow (see `Ui.paint`).
+    popup_shadow: Color,
 
     // ------------------------------------------------------------ metrics (DIPs)
     radius: f32 = 4,
@@ -101,6 +104,7 @@ pub const Theme = struct {
         .scrollbar_thumb = .hex(0x8A8A8A),
         .popup_bg = .hex(0xF9F9F9),
         .popup_border = .hex(0xD4D4D4),
+        .popup_shadow = .hexa(0x0000001C),
     };
 
     pub const dark: Theme = .{
@@ -135,5 +139,6 @@ pub const Theme = struct {
         .scrollbar_thumb = .hex(0x9F9F9F),
         .popup_bg = .hex(0x2C2C2C),
         .popup_border = .hex(0x454545),
+        .popup_shadow = .hexa(0x00000059),
     };
 };

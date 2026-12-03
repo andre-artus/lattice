@@ -181,6 +181,24 @@ pub const Ui = struct {
         c.clear(self.theme.window_bg);
         var ctx: ev.PaintContext = .{ .canvas = c, .ui = self, .theme = &self.theme };
         if (self.root) |r| paintTree(r, &ctx);
+        if (self.follow != null) self.paintPopupShadow(c);
+    }
+
+    /// Popups draw their own shade instead of using CS_DROPSHADOW: the system shadow is a
+    /// separate SysShadow window per popup, which automation tools can mistake for the app
+    /// window and which has been abused by kernel exploits. Two bands just inside the
+    /// border, stronger at the edge.
+    fn paintPopupShadow(self: *Ui, c: *gfx.Canvas) void {
+        const w = self.window orelse return;
+        const s = w.clientSize();
+        if (s.w < 8 or s.h < 8) return;
+        const shade = self.theme.popup_shadow;
+        const soft = shade.withAlpha(shade.a / 2);
+        // Right edge, then bottom edge (the border is the outermost DIP).
+        c.fillRect(.{ .x = s.w - 3, .y = 2, .w = 2, .h = s.h - 3 }, shade);
+        c.fillRect(.{ .x = s.w - 4, .y = 3, .w = 1, .h = s.h - 5 }, soft);
+        c.fillRect(.{ .x = 2, .y = s.h - 3, .w = s.w - 5, .h = 2 }, shade);
+        c.fillRect(.{ .x = 3, .y = s.h - 4, .w = s.w - 7, .h = 1 }, soft);
     }
 
     fn paintTree(w: *Widget, ctx: *ev.PaintContext) void {
