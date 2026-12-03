@@ -4,7 +4,7 @@
 const std = @import("std");
 
 const required = .{
-    .{ "Platform", .{ "init", "deinit", "run", "quit", "isDarkMode", "InitOptions", "clipboardText", "setClipboardText", "caretBlinkMs", "deviceLost", "messageBox", "openFiles", "saveFile" } },
+    .{ "Platform", .{ "init", "deinit", "run", "quit", "isDarkMode", "InitOptions", "clipboardText", "setClipboardText", "caretBlinkMs", "deviceLost", "locale", "now", "messageBox", "openFiles", "saveFile" } },
     .{ "Window", .{
         "create",    "destroy",    "close",         "show",        "hide",
         "isVisible", "invalidate", "setTitle",      "scale",       "clientSize",

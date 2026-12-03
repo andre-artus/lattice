@@ -6,6 +6,7 @@ const std = @import("std");
 const types = @import("../../gfx/types.zig");
 const Path = @import("../../gfx/path.zig").Path;
 const event = @import("../event.zig");
+const datetime = @import("../../datetime.zig");
 
 const Point = types.Point;
 const Size = types.Size;
@@ -24,6 +25,8 @@ pub const Platform = struct {
     text: TextSystem,
     windows: std.ArrayList(*Window) = .empty,
     dark: bool = false,
+    test_locale: datetime.Locale = .iso,
+    test_now: datetime.DateTime = .{ .date = .{ .year = 2026, .month = 9, .day = 5 }, .time = .{ .hour = 10, .minute = 30 } },
     quit_requested: bool = false,
     /// Mirrors the win32 field (no rendering to switch).
     software: bool = false,
@@ -108,6 +111,14 @@ pub const Platform = struct {
     }
     pub fn isDarkMode(self: *const Platform) bool {
         return self.dark;
+    }
+    /// How dates and times are written: `test_locale` (ISO by default).
+    pub fn locale(self: *const Platform) datetime.Locale {
+        return self.test_locale;
+    }
+    /// The local date and time: `test_now` (fixed, so tests are repeatable).
+    pub fn now(self: *const Platform) datetime.DateTime {
+        return self.test_now;
     }
     /// The clipboard's text (caller frees), or null when it holds none.
     pub fn clipboardText(self: *Platform, gpa: std.mem.Allocator) !?[]u8 {

@@ -172,6 +172,25 @@ pub extern "kernel32" fn GlobalLock(HANDLE) callconv(.winapi) ?*anyopaque;
 pub extern "kernel32" fn GlobalUnlock(HANDLE) callconv(.winapi) BOOL;
 pub const GMEM_MOVEABLE = 0x2;
 
+pub const SYSTEMTIME = extern struct {
+    wYear: u16 = 0,
+    wMonth: u16 = 0,
+    wDayOfWeek: u16 = 0,
+    wDay: u16 = 0,
+    wHour: u16 = 0,
+    wMinute: u16 = 0,
+    wSecond: u16 = 0,
+    wMilliseconds: u16 = 0,
+};
+pub extern "kernel32" fn GetLocalTime(*SYSTEMTIME) callconv(.winapi) void;
+/// `name` null: the user's default locale.
+pub extern "kernel32" fn GetLocaleInfoEx(name: ?WSTR, lctype: u32, data: ?[*]u16, len: i32) callconv(.winapi) i32;
+pub const LOCALE_SSHORTDATE = 0x1F;
+pub const LOCALE_STIMEFORMAT = 0x1003;
+pub const LOCALE_S1159 = 0x28; // AM designator
+pub const LOCALE_S2359 = 0x29; // PM designator
+pub const LOCALE_IFIRSTDAYOFWEEK = 0x100C; // "0" Monday ... "6" Sunday
+
 pub extern "ole32" fn CoInitializeEx(reserved: ?*anyopaque, coinit: u32) callconv(.winapi) HRESULT;
 pub extern "ole32" fn CoUninitialize() callconv(.winapi) void;
 pub const COINIT_APARTMENTTHREADED = 0x2;

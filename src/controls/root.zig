@@ -23,6 +23,9 @@ pub const Slider = @import("slider.zig").Slider;
 pub const ProgressBar = @import("progress.zig").ProgressBar;
 pub const GroupBox = @import("groupbox.zig").GroupBox;
 pub const NumberBox = @import("numberbox.zig").NumberBox;
+pub const Calendar = @import("datepicker.zig").Calendar;
+pub const DatePicker = @import("datepicker.zig").DatePicker;
+pub const TimePicker = @import("timepicker.zig").TimePicker;
 pub const TabView = @import("tabview.zig").TabView;
 pub const Splitter = @import("splitter.zig").Splitter;
 pub const TreeView = @import("treeview.zig").TreeView;
@@ -59,5 +62,6 @@ test {
         _ = @import("tests_grid.zig");
         _ = @import("tests_grid_edit.zig");
         _ = @import("tests_hardening.zig");
+        _ = @import("tests_pickers.zig");
     }
 }

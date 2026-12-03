@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const event = @import("../event.zig");
+const datetime = @import("../../datetime.zig");
 const base = @import("bindings/base.zig");
 const u = @import("bindings/user32.zig");
 const d2d = @import("bindings/d2d.zig");
@@ -35,9 +36,12 @@ pub const Platform = struct {
     software: bool = false,
     /// GPU resets so far; after `max_device_losses` the platform stays on WARP.
     device_losses: u32 = 0,
+    /// Storage for the AM/PM texts `locale()` returns.
+    am_buf: [32]u8 = undefined,
+    pm_buf: [32]u8 = undefined,
 
     pub const class_name = base.L("lattice.window");
-    /// Popups (menus, drop-downs) get a drop shadow.
+    /// Popups (menus, drop-downs, tooltips); they draw their own shade.
     pub const popup_class_name = base.L("lattice.popup");
 
     /// The GPU resources; lost together when the driver resets, made again on next paint.
@@ -191,6 +195,36 @@ pub const Platform = struct {
             _ = base.GlobalFree(mem);
             return error.ClipboardFailed;
         }
+    }
+
+    /// How the user writes dates and times (Region settings). AM/PM texts point into
+    /// buffers in the Platform, valid until the next call.
+    pub fn locale(self: *Platform) datetime.Locale {
+        var loc: datetime.Locale = .iso;
+        var buf: [80]u8 = undefined;
+        if (localeString(base.LOCALE_SSHORTDATE, &buf)) |s| loc.fromDatePattern(s);
+        if (localeString(base.LOCALE_STIMEFORMAT, &buf)) |s| loc.fromTimePattern(s);
+        if (localeString(base.LOCALE_IFIRSTDAYOFWEEK, &buf)) |s| {
+            if (s.len > 0 and s[0] >= '0' and s[0] <= '6') loc.first_weekday = @enumFromInt(s[0] - '0');
+        }
+        if (localeString(base.LOCALE_S1159, &self.am_buf)) |s| if (s.len > 0) {
+            loc.am = s;
+        };
+        if (localeString(base.LOCALE_S2359, &self.pm_buf)) |s| if (s.len > 0) {
+            loc.pm = s;
+        };
+        return loc;
+    }
+
+    /// The local date and time.
+    pub fn now(self: *const Platform) datetime.DateTime {
+        _ = self;
+        var st: base.SYSTEMTIME = .{};
+        base.GetLocalTime(&st);
+        return .{
+            .date = .{ .year = st.wYear, .month = @intCast(st.wMonth), .day = @intCast(st.wDay) },
+            .time = .{ .hour = @intCast(st.wHour), .minute = @intCast(st.wMinute) },
+        };
     }
 
     /// Caret blink half-period in ms (the user's setting); null: don't blink.
@@ -456,4 +490,23 @@ test "clipboard text gets CR LF line breaks, never CR CR LF" {
         defer gpa.free(got);
         try std.testing.expectEqualStrings(c[1], got);
     }
+}
+
+/// A locale string as UTF-8 in `buf`, or null.
+fn localeString(lctype: u32, buf: []u8) ?[]const u8 {
+    var wide: [80]u16 = undefined;
+    const n = base.GetLocaleInfoEx(null, lctype, &wide, wide.len);
+    if (n <= 1) return null;
+    const len = std.unicode.utf16LeToUtf8(buf, wide[0..@intCast(n - 1)]) catch return null;
+    return buf[0..len];
+}
+
+test "locale and local time come back sane" {
+    var p: Platform = undefined;
+    p.am_buf = undefined;
+    p.pm_buf = undefined;
+    const loc = p.locale();
+    try std.testing.expect(loc.am.len > 0 and loc.pm.len > 0);
+    const n = p.now();
+    try std.testing.expect(n.date.year >= 2024 and datetime.Date.init(n.date.year, n.date.month, n.date.day) != null);
 }

@@ -5,8 +5,8 @@ macOS and Linux backends can be added later. No dependencies.
 
 ## Status
 
-Milestones 1 to 6 of 7: the platform layer, the widget layer, text input and lists, the
-rest of the standard control set, and the DataGrid.
+Milestones 1 to 7: the platform layer, the widget layer, text input and lists, the rest of
+the standard control set, the DataGrid, and hardening; plus date and time pickers.
 
 - `platform/win32`: a window class, per-monitor-v2 DPI, a dark title bar that follows the OS
   setting, and the message loop. Drawing is Direct2D 1.1 on a DXGI flip-model swap chain,
@@ -128,6 +128,20 @@ rest of the standard control set, and the DataGrid.
     invariants), plus awkward sizes and a check of the fast sort paths against a plain
     comparison sort.
 
+- Date and time:
+  - `datetime`: `Date` (days-since-epoch arithmetic, month steps that clamp the day, ISO
+    text) and `Time`; formatting and parsing in a `Locale` (date order, separator, 12- or
+    24-hour clock, first day of the week). On Windows the locale comes from the user's
+    regional settings. Parsing takes ISO, the locale's order, month names, two-digit years
+    and partial dates ("5/9" fills in the year).
+  - `Calendar`: a month grid. Arrows, Page Up/Down (Ctrl: a year), Home/End, Enter; clicks,
+    the wheel, a min/max range, today ringed.
+  - `DatePicker`: a text field plus a calendar drop-down (the button, Alt+Down or F4).
+    Typed dates commit on Enter or leaving the field; invalid text puts the old date back,
+    empty text clears it. Down/Up step a day while closed.
+  - `TimePicker`: an editable drop-down of times every `step` minutes that also takes any
+    typed time ("930", "2:30 pm"). The list opens at the nearest time; Down/Up step along it.
+
 ## Use
 
 ```
@@ -153,6 +167,7 @@ exe.root_module.addImport("lattice", lattice.module("lattice"));
 
 ```
 src/root.zig                 public API
+src/datetime.zig             Date, Time, Locale; formatting and parsing
 src/gfx/                     types.zig, path.zig, root.zig
 src/platform/                root.zig (backend switch), event.zig, contract.zig
 src/platform/win32/          root.zig (Platform), window.zig, canvas.zig, text.zig, keys.zig
@@ -160,7 +175,8 @@ src/platform/win32/bindings/ hand-written Win32/COM bindings (vtable slots noted
 src/platform/headless/       test backend
 src/core/                    widget.zig, ui.zig, event.zig, theme.zig, a11y.zig, ...
 src/controls/                label, button, checkbox, panel, stack, grid, textbox (+ text_edit),
-                             scrollbar, scrollview, listbox, combobox, ...; tests*.zig
+                             scrollbar, scrollview, listbox, combobox, datepicker, timepicker,
+                             ...; tests*.zig
 src/controls/datagrid/       source.zig (DataSource, formatting, parsing), view.zig (sorting,
                              grouping), selection.zig, tsv.zig, grid.zig
 examples/hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig

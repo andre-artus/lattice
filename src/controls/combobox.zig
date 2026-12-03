@@ -24,6 +24,7 @@ pub const ComboBox = struct {
     max_rows: usize,
     on_change: core.Callback(*ComboBox),
     on_blur: core.Callback(*ComboBox),
+    on_opened: core.Callback(*ComboBox),
     list: *ListBox,
     popup: core.Popup = undefined,
     text_box: ?*TextBox = null,
@@ -45,6 +46,8 @@ pub const ComboBox = struct {
         on_change: core.Callback(*ComboBox) = .none,
         /// The (drop-down list) combo box lost keyboard focus.
         on_blur: core.Callback(*ComboBox) = .none,
+        /// The list just opened (to move its highlight, say).
+        on_opened: core.Callback(*ComboBox) = .none,
         enabled: bool = true,
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };
@@ -71,6 +74,7 @@ pub const ComboBox = struct {
             .max_rows = @max(1, opts.max_rows),
             .on_change = opts.on_change,
             .on_blur = opts.on_blur,
+            .on_opened = opts.on_opened,
             .list = undefined,
         };
         errdefer gpa.free(self.placeholder);
@@ -177,6 +181,7 @@ pub const ComboBox = struct {
         const w = @max(self.base.bounds.w, 120);
         _ = self.popup.show(self.base.localBounds(), .{ .w = w, .h = h }) catch return;
         self.base.invalidate();
+        self.on_opened.call(self);
     }
 
     /// Closes the list without picking.

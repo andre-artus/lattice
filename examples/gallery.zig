@@ -183,6 +183,17 @@ const App = struct {
     fn onBusy(self: *App, c: *lt.CheckBox) void {
         self.busy.setIndeterminate(c.isChecked());
     }
+    fn onDate(self: *App, p: *lt.DatePicker) void {
+        var buf: [16]u8 = undefined;
+        self.setStatus("Due date: {s}", .{if (p.date()) |d| d.iso(&buf) else "none"});
+    }
+    fn onTime(self: *App, p: *lt.TimePicker) void {
+        if (p.time()) |t| self.setStatus("Start time: {d:0>2}:{d:0>2}", .{ t.hour, t.minute }) else self.setStatus("Start time: none", .{});
+    }
+    fn onCalendar(self: *App, c: *lt.Calendar) void {
+        var buf: [16]u8 = undefined;
+        self.setStatus("Calendar: {s}", .{if (c.selected) |d| d.iso(&buf) else "none"});
+    }
     fn onNumber(self: *App, n: *lt.NumberBox) void {
         self.setStatus("Quantity: {d}", .{n.value});
     }
@@ -319,9 +330,17 @@ fn buildBasics(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
         (try lt.TextBox.create(gpa, .{ .password = true, .placeholder = "Not shown, not copied" })).widget(),
     } })).widget() });
 
+    const dates = try lt.GroupBox.create(gpa, .{ .text = "Date and time", .content = (try lt.Stack.create(gpa, .{ .spacing = 6, .children = &.{
+        try label(gpa, "Due date (type it, or Alt+Down for the calendar)"),
+        (try lt.DatePicker.create(gpa, .{ .on_change = .of(App, app, App.onDate) })).widget(),
+        try label(gpa, "Start time (type \"930\" or \"2:30 pm\", or pick)"),
+        (try lt.TimePicker.create(gpa, .{ .on_change = .of(App, app, App.onTime) })).widget(),
+    } })).widget() });
+    const calendar = try lt.GroupBox.create(gpa, .{ .text = "Calendar", .content = (try lt.Calendar.create(gpa, .{ .on_pick = .of(App, app, App.onCalendar) })).widget() });
+
     const grid = try lt.Grid.create(gpa, .{
         .columns = &.{ .{ .star = 1 }, .{ .star = 1 } },
-        .rows = &.{ .auto, .auto },
+        .rows = &.{ .auto, .auto, .auto },
         .column_spacing = 16,
         .row_spacing = 16,
         .layout = .{ .padding = .all(4) },
@@ -339,6 +358,15 @@ fn buildBasics(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
                 fields.base.layout.row = 1;
                 fields.base.layout.col = 1;
                 break :blk fields.widget();
+            },
+            blk: {
+                dates.base.layout.row = 2;
+                break :blk dates.widget();
+            },
+            blk: {
+                calendar.base.layout.row = 2;
+                calendar.base.layout.col = 1;
+                break :blk calendar.widget();
             },
         },
     });
