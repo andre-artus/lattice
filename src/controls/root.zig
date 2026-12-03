@@ -57,5 +57,6 @@ test {
         _ = @import("tests_input.zig");
         _ = @import("tests_m4.zig");
         _ = @import("tests_grid.zig");
+        _ = @import("tests_grid_edit.zig");
     }
 }

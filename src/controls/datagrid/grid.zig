@@ -1,13 +1,26 @@
 //! DataGrid: a virtualized table over a `DataSource`.
 //!
-//! The grid stores no data. It keeps columns (title, source field, width, alignment and
-//! format), a `View` (the sort permutation) and scroll offsets, and asks the source for the
-//! cells it is about to draw, so paint cost depends on the window size, not the row count.
+//! The grid stores no data. It keeps columns (title, source field, width, alignment, format
+//! and editor), a `View` (the sort permutation and groups), a selection and scroll offsets,
+//! and asks the source for the cells it is about to draw, so paint cost depends on the
+//! window size, not the row count.
 //!
-//! Stage A: click a header to sort (again for descending, a third time to clear;
+//! Columns: click a header to sort (again for descending, a third time to clear;
 //! Shift+click sorts by several columns), drag a header edge to resize (double-click it to
-//! fit), drag a header to move the column. A current cell follows the arrow keys, Home/End,
-//! Page Up/Down and Ctrl+Home/End. The wheel scrolls (Shift+wheel sideways).
+//! fit), drag a header to move the column. The first `frozen_cols` columns and
+//! `frozen_rows` rows stay put while the rest scrolls.
+//!
+//! Selection: click, Shift+click or drag for a rectangle, Ctrl+click to add one, Shift with
+//! the arrow keys, Ctrl+A for everything. Ctrl+C copies it as tab-separated text, Ctrl+V
+//! pastes (a single value fills the selection).
+//!
+//! Editing (when the source has `setCell`): F2, Enter, a double click or typing opens an
+//! editor over the cell; Enter (down), Tab (right) or a click elsewhere commits, Escape
+//! cancels. Boolean cells show check boxes that Space or a click toggles; columns with
+//! `choices` edit through a drop-down list.
+//!
+//! Grouped by a field (`setGroupBy`), rows come in collapsible groups under header rows:
+//! click the chevron, double-click, Enter/Space or Left/Right.
 //!
 //! Vertical offsets are f64, so rows stay exact at any count; text layouts of visible cells
 //! are cached between frames, keyed by (source row, field, width).
@@ -17,8 +30,12 @@ const gfx = @import("../../gfx/root.zig");
 const core = @import("../../core/root.zig");
 const platform = @import("../../platform/root.zig");
 const ScrollBar = @import("../scrollbar.zig").ScrollBar;
+const TextBox = @import("../textbox.zig").TextBox;
+const ComboBox = @import("../combobox.zig").ComboBox;
 const source_mod = @import("source.zig");
 const view_mod = @import("view.zig");
+const sel_mod = @import("selection.zig");
+const tsv = @import("tsv.zig");
 const Widget = core.Widget;
 const Ui = core.Ui;
 
@@ -28,6 +45,21 @@ pub const Format = source_mod.Format;
 pub const View = view_mod.View;
 pub const SortKey = view_mod.SortKey;
 pub const SortDirection = view_mod.SortDirection;
+pub const CellPos = sel_mod.CellPos;
+pub const Range = sel_mod.Range;
+pub const Selection = sel_mod.Selection;
+
+/// How a column's cells are edited.
+pub const Editor = enum {
+    /// Check boxes for booleans, a text field for everything else.
+    auto,
+    text,
+    check,
+    /// A drop-down list of the column's `choices`.
+    choice,
+    /// Not editable.
+    none,
+};
 
 pub const Column = struct {
     /// Copied by the grid.
@@ -42,16 +74,9 @@ pub const Column = struct {
     sortable: bool = true,
     resizable: bool = true,
     format: Format = .{},
-};
-
-/// A cell in view coordinates: the view row and the display position of the column.
-pub const CellPos = struct {
-    row: usize,
-    col: usize,
-
-    pub fn eql(a: CellPos, b: CellPos) bool {
-        return a.row == b.row and a.col == b.col;
-    }
+    editor: Editor = .auto,
+    /// For `.choice` (borrowed: must outlive the grid).
+    choices: []const []const u8 = &.{},
 };
 
 pub const DataGrid = struct {
@@ -60,18 +85,29 @@ pub const DataGrid = struct {
     view: View = .{},
     /// In display order.
     columns: std.ArrayList(Column) = .empty,
+    /// Scroll offsets of the scrolling part (past the frozen rows and columns).
     offset_x: f32 = 0,
     offset_y: f64 = 0,
     vbar: *ScrollBar,
     hbar: *ScrollBar,
+    editor: *TextBox,
+    chooser: *ComboBox,
     row_height: ?f32,
     header_height: f32,
     gridlines: bool,
+    frozen_rows: usize,
+    frozen_cols: usize,
+    multi_select: bool,
+    read_only: bool,
     current: ?CellPos = null,
+    /// Where Shift+click and Shift+arrows extend from.
+    anchor: ?CellPos = null,
+    selection: Selection = .{},
+    editing: ?Editing = null,
     hot_row: ?usize = null,
     hot_header: ?usize = null,
     drag: Drag = .none,
-    /// The cells' area (local coordinates), set by arrange.
+    /// The cells' area (local coordinates), frozen panes included; set by arrange.
     body: gfx.Rect = .{},
     /// Scroll the current cell into view at the next arrange.
     reveal_pending: bool = false,
@@ -80,10 +116,13 @@ pub const DataGrid = struct {
     frame: u32 = 0,
     on_sort: core.Callback(*DataGrid),
     on_current_change: core.Callback(*DataGrid),
+    on_selection_change: core.Callback(*DataGrid),
     /// A column was resized or moved by the user.
     on_columns_changed: core.Callback(*DataGrid),
-    /// Enter or a double click on a cell.
+    /// Enter or a double click on a cell that isn't editable.
     on_activate: core.Callback(*DataGrid),
+    /// Cells were edited, toggled or pasted (the source has the new values).
+    on_cells_changed: core.Callback(*DataGrid),
 
     pub const Options = struct {
         source: DataSource = .empty,
@@ -93,12 +132,25 @@ pub const DataGrid = struct {
         row_height: ?f32 = null,
         header_height: f32 = 32,
         gridlines: bool = true,
+        frozen_rows: usize = 0,
+        frozen_cols: usize = 0,
+        /// Shift and Ctrl select several cells.
+        multi_select: bool = true,
+        /// No editing even if the source takes it.
+        read_only: bool = false,
         on_sort: core.Callback(*DataGrid) = .none,
         on_current_change: core.Callback(*DataGrid) = .none,
+        on_selection_change: core.Callback(*DataGrid) = .none,
         on_columns_changed: core.Callback(*DataGrid) = .none,
         on_activate: core.Callback(*DataGrid) = .none,
+        on_cells_changed: core.Callback(*DataGrid) = .none,
         enabled: bool = true,
         layout: core.Layout = .{},
+    };
+
+    const Editing = struct {
+        pos: CellPos,
+        kind: enum { text, choice },
     };
 
     const Drag = union(enum) {
@@ -110,7 +162,7 @@ pub const DataGrid = struct {
         /// Moving `col`: the pointer is at `x`, `grab` from the header's left edge; it
         /// would land before display position `target` (0...columns.len).
         reorder: struct { col: usize, x: f32, grab: f32, target: usize },
-        /// Pressed in the cells: dragging moves the current cell.
+        /// Pressed in the cells: dragging extends the selection.
         cells,
     };
 
@@ -121,6 +173,9 @@ pub const DataGrid = struct {
         edge: usize,
         cell: CellPos,
     };
+
+    /// A run of rows or columns drawn with one offset, inside [lo, hi).
+    const Band = struct { first: usize, end: usize, start: f32, lo: f32, hi: f32 };
 
     const CacheKey = struct { row: u32, field: u32, width: u32 };
     const CacheEntry = struct { layout: gfx.TextLayout, frame: u32 };
@@ -139,6 +194,8 @@ pub const DataGrid = struct {
     const edge_grab: f32 = 4;
     const drag_threshold: f32 = 4;
     const indicator_w: f32 = 18;
+    const group_chevron_w: f32 = 28;
+    const check_size: f32 = 16;
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*DataGrid {
         const self = try gpa.create(DataGrid);
@@ -147,27 +204,46 @@ pub const DataGrid = struct {
         errdefer vbar.base.destroy();
         const hbar = try ScrollBar.create(gpa, .{ .axis = .horizontal });
         errdefer hbar.base.destroy();
+        const editor = try TextBox.create(gpa, .{});
+        errdefer editor.base.destroy();
+        const chooser = try ComboBox.create(gpa, .{ .layout = .{} });
+        errdefer chooser.base.destroy();
         self.* = .{
             .base = .init(&vtable, gpa, opts.layout),
             .source = opts.source,
             .vbar = vbar,
             .hbar = hbar,
+            .editor = editor,
+            .chooser = chooser,
             .row_height = opts.row_height,
             .header_height = opts.header_height,
             .gridlines = opts.gridlines,
+            .frozen_rows = opts.frozen_rows,
+            .frozen_cols = opts.frozen_cols,
+            .multi_select = opts.multi_select,
+            .read_only = opts.read_only,
             .on_sort = opts.on_sort,
             .on_current_change = opts.on_current_change,
+            .on_selection_change = opts.on_selection_change,
             .on_columns_changed = opts.on_columns_changed,
             .on_activate = opts.on_activate,
+            .on_cells_changed = opts.on_cells_changed,
         };
         errdefer self.freeColumns();
         for (opts.columns) |c| try self.addColumn(c);
         errdefer self.view.deinit(gpa);
         try self.view.rebuild(gpa, self.source);
-        // With room reserved, adding the bars can't fail; from here the widget owns them.
-        try self.base.children.ensureTotalCapacity(gpa, 2);
+        // With room reserved, adding the children can't fail; from here the widget owns them.
+        try self.base.children.ensureTotalCapacity(gpa, 4);
+        self.base.addChild(&editor.base) catch unreachable;
+        self.base.addChild(&chooser.base) catch unreachable;
         self.base.addChild(&vbar.base) catch unreachable;
         self.base.addChild(&hbar.base) catch unreachable;
+        editor.base.flags.visible = false;
+        chooser.base.flags.visible = false;
+        editor.on_blur = .of(DataGrid, self, onEditorBlur);
+        chooser.on_change = .of(DataGrid, self, onChoice);
+        chooser.on_blur = .of(DataGrid, self, onChooserBlur);
         vbar.on_scroll = .of(DataGrid, self, onVBar);
         hbar.on_scroll = .of(DataGrid, self, onHBar);
         self.base.flags.focusable = true;
@@ -184,6 +260,7 @@ pub const DataGrid = struct {
 
     /// Shows another source (scrolls to the top, clears the current cell; keeps the sort).
     pub fn setSource(self: *DataGrid, src: DataSource) void {
+        self.cancelEdit();
         self.source = src;
         self.offset_y = 0;
         self.current = null;
@@ -192,35 +269,49 @@ pub const DataGrid = struct {
 
     /// The source's rows changed (count or values): re-reads the count, re-sorts and redraws.
     pub fn dataChanged(self: *DataGrid) void {
+        self.cancelEdit();
         self.rebuildView();
         self.clearCache();
-        const n = self.rowCount();
-        if (self.current) |*c| {
-            if (n == 0 or self.columns.items.len == 0) {
-                self.current = null;
-            } else {
-                c.row = @min(c.row, n - 1);
-                c.col = @min(c.col, self.columns.items.len - 1);
-            }
-        }
+        self.clampCurrent();
         self.hot_row = null;
         self.base.invalidateLayout();
     }
 
-    /// Rows in the view.
+    /// Values changed but rows didn't move: redraws without re-sorting.
+    pub fn valuesChanged(self: *DataGrid) void {
+        self.clearCache();
+        self.base.invalidate();
+    }
+
+    fn clampCurrent(self: *DataGrid) void {
+        const n = self.rowCount();
+        const m = self.columns.items.len;
+        if (self.current) |*c| {
+            if (n == 0 or m == 0) {
+                self.current = null;
+            } else {
+                c.row = @min(c.row, n - 1);
+                c.col = @min(c.col, m - 1);
+            }
+        }
+        self.selection.clamp(n, m);
+        self.anchor = self.current;
+    }
+
+    /// Rows in the view (group headers included).
     pub fn rowCount(self: *const DataGrid) usize {
         return self.view.len;
     }
 
-    /// The value of the cell at view row `row`, display column `col`.
+    /// The value of the cell at view row `row`, display column `col` (none on group rows).
     pub fn cellValue(self: *const DataGrid, row: usize, col: usize, scratch: []u8) CellValue {
-        const c = self.columns.items[col];
-        return self.source.cell(self.view.sourceRow(row), c.field, scratch);
+        const src_row = self.view.sourceRow(row) orelse return .none;
+        return self.source.cell(src_row, self.columns.items[col].field, scratch);
     }
 
-    /// The cell's text as drawn. `buf` holds at least `DataSource.scratch_len` bytes.
+    /// The cell's text as drawn. `buf` holds at least `2 * DataSource.scratch_len` bytes.
     pub fn cellText(self: *const DataGrid, row: usize, col: usize, buf: []u8) []const u8 {
-        std.debug.assert(buf.len >= DataSource.scratch_len);
+        std.debug.assert(buf.len >= 2 * DataSource.scratch_len);
         const half = buf.len / 2;
         const v = self.cellValue(row, col, buf[0..half]);
         return source_mod.formatValue(v, self.columns.items[col].format, buf[half..]);
@@ -238,6 +329,7 @@ pub const DataGrid = struct {
     }
 
     pub fn insertColumn(self: *DataGrid, at: usize, col: Column) !void {
+        self.cancelEdit();
         var c = col;
         c.title = try self.base.gpa.dupe(u8, col.title);
         errdefer self.base.gpa.free(c.title);
@@ -246,11 +338,14 @@ pub const DataGrid = struct {
         if (self.current) |*cur| if (cur.col >= at and self.columns.items.len > 1) {
             cur.col += 1;
         };
+        self.selection.clear();
+        self.anchor = self.current;
         self.clearCache();
         self.base.invalidateLayout();
     }
 
     pub fn removeColumn(self: *DataGrid, at: usize) void {
+        self.cancelEdit();
         const c = self.columns.orderedRemove(at);
         self.base.gpa.free(c.title);
         if (self.current) |*cur| {
@@ -260,6 +355,8 @@ pub const DataGrid = struct {
                 cur.col -= 1;
             }
         }
+        self.selection.clear();
+        self.anchor = self.current;
         self.hot_header = null;
         self.drag = .none;
         self.clearCache();
@@ -290,6 +387,7 @@ pub const DataGrid = struct {
     pub fn moveColumn(self: *DataGrid, from: usize, to: usize) void {
         const n = self.columns.items.len;
         if (from >= n or to >= n or from == to) return;
+        self.cancelEdit();
         const c = self.columns.orderedRemove(from);
         self.columns.insertAssumeCapacity(to, c);
         if (self.current) |*cur| {
@@ -301,7 +399,9 @@ pub const DataGrid = struct {
                 cur.col += 1;
             }
         }
-        self.base.invalidate();
+        self.selection.clear();
+        self.anchor = self.current;
+        self.base.invalidateLayout();
     }
 
     /// The display position of the column showing `field`.
@@ -320,15 +420,26 @@ pub const DataGrid = struct {
             defer layout.deinit();
             widest = layout.size().w + indicator_w;
         } else |_| {}
-        const range = self.visibleRows();
         var buf: [DataSource.scratch_len * 2]u8 = undefined;
-        for (range.first..range.end) |row| {
-            const text = self.cellText(row, i, &buf);
-            var layout = gfx.TextLayout.init(ui.textSystem(), text, ui.theme.body, .{}) catch continue;
-            defer layout.deinit();
-            widest = @max(widest, layout.size().w);
+        for (self.rowBands()) |band| {
+            for (band.first..band.end) |row| {
+                if (self.view.sourceRow(row) == null) continue;
+                const text = self.cellText(row, i, &buf);
+                var layout = gfx.TextLayout.init(ui.textSystem(), text, ui.theme.body, .{}) catch continue;
+                defer layout.deinit();
+                widest = @max(widest, layout.size().w);
+            }
         }
         self.setColumnWidth(i, @ceil(widest + 2 * cell_pad + 2));
+    }
+
+    /// Keeps the first `rows` view rows and `cols` columns in place while the rest scrolls.
+    pub fn setFrozen(self: *DataGrid, rows: usize, cols: usize) void {
+        self.frozen_rows = rows;
+        self.frozen_cols = cols;
+        self.offset_x = 0;
+        self.offset_y = 0;
+        self.base.invalidateLayout();
     }
 
     fn freeColumns(self: *DataGrid) void {
@@ -336,7 +447,7 @@ pub const DataGrid = struct {
         self.columns.deinit(self.base.gpa);
     }
 
-    // ------------------------------------------------------------ sorting
+    // ------------------------------------------------------------ sorting and grouping
 
     /// The current sort, most significant first.
     pub fn sortKeys(self: *const DataGrid) []const SortKey {
@@ -351,10 +462,11 @@ pub const DataGrid = struct {
     /// Sorts by several keys (empty: unsorted, the source's order).
     pub fn setSort(self: *DataGrid, keys: []const SortKey) !void {
         std.debug.assert(keys.len <= View.max_keys);
-        const keep = self.currentSourceRow();
+        _ = self.commitOrCancel();
+        const keep = self.keepCurrent();
         self.view.keys.clearRetainingCapacity();
         try self.view.keys.appendSlice(self.base.gpa, keys);
-        self.resort(keep);
+        self.reorder(keep);
     }
 
     pub fn clearSort(self: *DataGrid) void {
@@ -365,44 +477,112 @@ pub const DataGrid = struct {
     pub fn sortClick(self: *DataGrid, col: usize, add: bool) void {
         const c = self.columns.items[col];
         if (!c.sortable) return;
-        const keep = self.currentSourceRow();
+        _ = self.commitOrCancel();
+        const keep = self.keepCurrent();
         self.view.cycle(self.base.gpa, c.field, add) catch return;
-        self.resort(keep);
+        self.reorder(keep);
         self.on_sort.call(self);
     }
 
-    fn currentSourceRow(self: *const DataGrid) ?usize {
-        const c = self.current orelse return null;
-        return if (c.row < self.view.len) self.view.sourceRow(c.row) else null;
+    /// Groups rows by `field` (null: no groups).
+    pub fn setGroupBy(self: *DataGrid, field: ?usize) void {
+        _ = self.commitOrCancel();
+        const keep = self.keepCurrent();
+        self.view.setGroupField(self.base.gpa, field);
+        self.offset_y = 0;
+        self.reorder(keep);
     }
 
-    /// Re-sorts and keeps the current cell on the same source row.
-    fn resort(self: *DataGrid, keep: ?usize) void {
-        self.rebuildView();
-        if (keep) |r| if (self.current) |*c| {
-            c.row = self.view.viewRow(r) orelse 0;
-            self.revealCurrent();
+    pub fn groupBy(self: *const DataGrid) ?usize {
+        return self.view.group_field;
+    }
+
+    /// Expands or collapses the group whose header is at view row `row`.
+    pub fn setGroupExpanded(self: *DataGrid, row: usize, expanded: bool) void {
+        const gi = switch (self.view.entry(row)) {
+            .group => |g| g,
+            .row => return,
         };
-        self.base.invalidate();
+        _ = self.commitOrCancel();
+        const keep = self.keepCurrent();
+        self.view.setExpanded(self.base.gpa, gi, expanded);
+        self.restoreCurrent(keep);
+        self.base.invalidateLayout();
+    }
+
+    pub fn setAllGroupsExpanded(self: *DataGrid, expanded: bool) void {
+        _ = self.commitOrCancel();
+        const keep = self.keepCurrent();
+        self.view.setAllExpanded(self.base.gpa, expanded);
+        self.restoreCurrent(keep);
+        self.base.invalidateLayout();
+    }
+
+    /// The group header at view row `row`, if it is one: (expanded, row count).
+    pub fn groupAt(self: *const DataGrid, row: usize) ?view_mod.Group {
+        return switch (self.view.entry(row)) {
+            .group => |g| self.view.groups.items[g],
+            .row => null,
+        };
+    }
+
+    /// What the current cell shows, to find it again after the view changes.
+    const Keep = union(enum) { none, row: usize, group: u64 };
+
+    fn keepCurrent(self: *const DataGrid) Keep {
+        const c = self.current orelse return .none;
+        if (c.row >= self.view.len) return .none;
+        return switch (self.view.entry(c.row)) {
+            .row => |r| .{ .row = r },
+            .group => |g| .{ .group = self.view.groups.items[g].key },
+        };
+    }
+
+    fn restoreCurrent(self: *DataGrid, keep: Keep) void {
+        self.selection.clear();
+        if (self.current) |*c| {
+            c.row = switch (keep) {
+                .none => @min(c.row, self.view.len -| 1),
+                .row => |r| self.view.viewRow(r) orelse 0,
+                .group => |k| blk: {
+                    for (self.view.groups.items) |g| if (g.key == k) break :blk g.view_row;
+                    break :blk 0;
+                },
+            };
+            if (self.view.len == 0) self.current = null;
+        }
+        self.anchor = self.current;
+        if (self.current != null) self.revealCurrent();
+    }
+
+    /// Re-sorts or regroups and keeps the current cell on what it showed.
+    fn reorder(self: *DataGrid, keep: Keep) void {
+        self.rebuildView();
+        self.restoreCurrent(keep);
+        self.base.invalidateLayout();
     }
 
     fn rebuildView(self: *DataGrid) void {
         self.view.rebuild(self.base.gpa, self.source) catch {
             // Out of memory (or too many rows to sort): show the source's order.
             self.view.keys.clearRetainingCapacity();
+            self.view.group_field = null;
             self.view.rebuild(self.base.gpa, self.source) catch unreachable;
         };
     }
 
-    // ------------------------------------------------------------ current cell, scrolling
+    // ------------------------------------------------------------ current cell, selection
 
     pub fn currentCell(self: *const DataGrid) ?CellPos {
         return self.current;
     }
 
-    /// Makes `pos` current (clamped) and scrolls it into view; no callback.
+    /// Makes `pos` current (clamped), selects it and scrolls it into view; no callbacks.
     pub fn setCurrent(self: *DataGrid, pos: ?CellPos) void {
         _ = self.changeCurrent(pos);
+        self.selection.clear();
+        if (self.current) |c| self.selection.set(self.base.gpa, .cell(c));
+        self.anchor = self.current;
     }
 
     fn changeCurrent(self: *DataGrid, pos: ?CellPos) bool {
@@ -424,10 +604,45 @@ pub const DataGrid = struct {
         return !same;
     }
 
-    /// Moves the current cell as the user would (calls `on_current_change`).
+    /// Moves the current cell as a plain click or arrow key would (selects only it).
     pub fn moveCurrent(self: *DataGrid, pos: CellPos) void {
-        if (self.changeCurrent(pos)) self.on_current_change.call(self);
+        self.selectTo(pos, .{});
     }
+
+    /// Moves the current cell to `pos`; with Shift the selection stretches from the anchor
+    /// to it, with Ctrl a new rectangle starts there, otherwise only `pos` is selected.
+    pub fn selectTo(self: *DataGrid, pos: CellPos, mods: platform.Mods) void {
+        const gpa = self.base.gpa;
+        const moved = self.changeCurrent(pos);
+        const p = self.current orelse return;
+        if (self.multi_select and mods.shift and self.anchor != null) {
+            self.selection.setLast(gpa, .of(self.anchor.?, p));
+        } else if (self.multi_select and mods.ctrl) {
+            self.selection.add(gpa, .cell(p));
+            self.anchor = p;
+        } else {
+            self.selection.set(gpa, .cell(p));
+            self.anchor = p;
+        }
+        if (moved) self.on_current_change.call(self);
+        self.on_selection_change.call(self);
+    }
+
+    /// Selects every cell.
+    pub fn selectAll(self: *DataGrid) void {
+        const n = self.rowCount();
+        const m = self.columns.items.len;
+        if (n == 0 or m == 0 or !self.multi_select) return;
+        self.selection.set(self.base.gpa, .{ .top = 0, .left = 0, .bottom = n - 1, .right = m - 1 });
+        self.base.invalidate();
+        self.on_selection_change.call(self);
+    }
+
+    pub fn isSelected(self: *const DataGrid, row: usize, col: usize) bool {
+        return self.selection.contains(row, col);
+    }
+
+    // ------------------------------------------------------------ scrolling
 
     pub fn rowHeight(self: *const DataGrid) f32 {
         if (self.row_height) |h| return h;
@@ -435,46 +650,55 @@ pub const DataGrid = struct {
     }
 
     pub fn setOffsetY(self: *DataGrid, y: f64) void {
-        const max = @max(0, self.extentY() - self.body.h);
+        const max = @max(0, self.scrollExtentY() - self.scrollViewH());
         const v = std.math.clamp(y, 0, max);
         if (v == self.offset_y) return;
         self.offset_y = v;
         _ = self.vbar.setValue(@floatCast(v));
         self.hot_row = null;
-        self.base.invalidate();
+        self.scrolled();
     }
 
     pub fn setOffsetX(self: *DataGrid, x: f32) void {
-        const max = @max(0, self.totalWidth() - self.body.w);
+        const max = @max(0, self.scrollExtentX() - self.scrollViewW());
         const v = std.math.clamp(x, 0, max);
         if (v == self.offset_x) return;
         self.offset_x = v;
         _ = self.hbar.setValue(v);
-        self.base.invalidate();
+        self.scrolled();
+    }
+
+    fn scrolled(self: *DataGrid) void {
+        // An open editor follows its cell.
+        if (self.editing != null) self.base.invalidateLayout() else self.base.invalidate();
     }
 
     /// Scrolls so view row `row` is visible (at the top if it was above, at the bottom if
-    /// below).
+    /// below). Frozen rows are always visible.
     pub fn scrollToRow(self: *DataGrid, row: usize) void {
         if (self.body.h <= 0) return;
+        const fr = self.frozenRows();
+        if (row < fr) return;
         const rh: f64 = self.rowHeight();
-        const top = @as(f64, @floatFromInt(row)) * rh;
+        const top = @as(f64, @floatFromInt(row - fr)) * rh;
+        const view_h: f64 = self.scrollViewH();
         if (top < self.offset_y) {
             self.setOffsetY(top);
-        } else if (top + rh > self.offset_y + self.body.h) {
-            self.setOffsetY(top + rh - self.body.h);
+        } else if (top + rh > self.offset_y + view_h) {
+            self.setOffsetY(top + rh - view_h);
         }
     }
 
     /// Scrolls so column `col` is visible (its left edge, if it is wider than the view).
     pub fn scrollToColumn(self: *DataGrid, col: usize) void {
-        if (self.body.w <= 0) return;
-        const left = self.colLeft(col);
+        if (self.body.w <= 0 or col < self.frozenCols()) return;
+        const left = self.colLeft(col) - self.frozenW();
         const right = left + self.columns.items[col].width;
+        const view_w = self.scrollViewW();
         if (left < self.offset_x) {
             self.setOffsetX(left);
-        } else if (right > self.offset_x + self.body.w) {
-            self.setOffsetX(@min(left, right - self.body.w));
+        } else if (right > self.offset_x + view_w) {
+            self.setOffsetX(@min(left, right - view_w));
         }
     }
 
@@ -490,8 +714,36 @@ pub const DataGrid = struct {
 
     // ------------------------------------------------------------ geometry
 
-    fn extentY(self: *const DataGrid) f64 {
-        return @as(f64, @floatFromInt(self.rowCount())) * self.rowHeight();
+    fn frozenRows(self: *const DataGrid) usize {
+        return @min(self.frozen_rows, self.rowCount());
+    }
+
+    fn frozenCols(self: *const DataGrid) usize {
+        return @min(self.frozen_cols, self.columns.items.len);
+    }
+
+    fn frozenH(self: *const DataGrid) f32 {
+        return @as(f32, @floatFromInt(self.frozenRows())) * self.rowHeight();
+    }
+
+    fn frozenW(self: *const DataGrid) f32 {
+        return self.colLeft(self.frozenCols());
+    }
+
+    fn scrollExtentY(self: *const DataGrid) f64 {
+        return @as(f64, @floatFromInt(self.rowCount() - self.frozenRows())) * self.rowHeight();
+    }
+
+    fn scrollViewH(self: *const DataGrid) f32 {
+        return @max(0, self.body.h - self.frozenH());
+    }
+
+    fn scrollExtentX(self: *const DataGrid) f32 {
+        return self.totalWidth() - self.frozenW();
+    }
+
+    fn scrollViewW(self: *const DataGrid) f32 {
+        return @max(0, self.body.w - self.frozenW());
     }
 
     pub fn totalWidth(self: *const DataGrid) f32 {
@@ -518,68 +770,403 @@ pub const DataGrid = struct {
         return null;
     }
 
-    /// Content x → local x.
-    fn toLocalX(self: *const DataGrid, x: f32) f32 {
-        return self.body.x + x - self.offset_x;
+    /// Local x of column `i`'s left edge.
+    fn colX(self: *const DataGrid, i: usize) f32 {
+        const x = self.body.x + self.colLeft(i);
+        return if (i < self.frozenCols()) x else x - self.offset_x;
+    }
+
+    /// Local y of view row `row`'s top.
+    fn rowY(self: *const DataGrid, row: usize) f32 {
+        const rh = self.rowHeight();
+        const fr = self.frozenRows();
+        if (row < fr) return self.body.y + @as(f32, @floatFromInt(row)) * rh;
+        const rel: f64 = @as(f64, @floatFromInt(row - fr)) * rh - self.offset_y;
+        return self.body.y + self.frozenH() + @as(f32, @floatCast(rel));
+    }
+
+    /// The column at local x.
+    fn colAtLocal(self: *const DataGrid, x: f32) ?usize {
+        if (x < self.body.x or x >= self.body.right()) return null;
+        const fw = self.frozenW();
+        if (x < self.body.x + fw) return self.colAt(x - self.body.x);
+        return self.colAt(x - self.body.x + self.offset_x);
+    }
+
+    /// The view row at local y.
+    fn rowAtLocal(self: *const DataGrid, y: f32) ?usize {
+        if (y < self.body.y or y >= self.body.bottom()) return null;
+        const rh: f64 = self.rowHeight();
+        const fh = self.frozenH();
+        const row: usize = if (y < self.body.y + fh)
+            @intFromFloat(@floor(@as(f64, y - self.body.y) / rh))
+        else
+            self.frozenRows() + @as(usize, @intFromFloat(@floor((@as(f64, y - self.body.y - fh) + self.offset_y) / rh)));
+        return if (row < self.rowCount()) row else null;
+    }
+
+    /// The local rectangle of a cell (may be outside the view).
+    fn cellRect(self: *const DataGrid, p: CellPos) gfx.Rect {
+        return .{ .x = self.colX(p.col), .y = self.rowY(p.row), .w = self.columns.items[p.col].width, .h = self.rowHeight() };
+    }
+
+    /// The clip of the pane holding cell `p`.
+    fn paneClip(self: *const DataGrid, p: CellPos) gfx.Rect {
+        const fw = self.frozenW();
+        const fh = self.frozenH();
+        const x0 = if (p.col < self.frozenCols()) self.body.x else self.body.x + fw;
+        const x1 = if (p.col < self.frozenCols()) self.body.x + fw else self.body.right();
+        const y0 = if (p.row < self.frozenRows()) self.body.y else self.body.y + fh;
+        const y1 = if (p.row < self.frozenRows()) self.body.y + fh else self.body.bottom();
+        return .{ .x = x0, .y = y0, .w = @max(0, x1 - x0), .h = @max(0, y1 - y0) };
     }
 
     fn headerRect(self: *const DataGrid) gfx.Rect {
         return .{ .x = self.body.x, .y = self.body.y - self.header_height, .w = self.body.w, .h = self.header_height };
     }
 
-    const RowRange = struct { first: usize, end: usize };
-
-    /// View rows at least partly visible.
-    fn visibleRows(self: *const DataGrid) RowRange {
+    /// The frozen rows, then the visible scrolling rows.
+    fn rowBands(self: *const DataGrid) [2]Band {
         const n = self.rowCount();
-        if (n == 0 or self.body.h <= 0) return .{ .first = 0, .end = 0 };
+        const fr = self.frozenRows();
+        const fh = self.frozenH();
         const rh: f64 = self.rowHeight();
-        const first: usize = @intFromFloat(@floor(self.offset_y / rh));
-        const last: usize = @intFromFloat(@ceil((self.offset_y + self.body.h) / rh));
-        return .{ .first = @min(first, n), .end = @min(n, last) };
+        const frozen: Band = .{ .first = 0, .end = fr, .start = self.body.y, .lo = self.body.y, .hi = self.body.y + fh };
+        if (self.body.h <= 0) return .{ frozen, .{ .first = fr, .end = fr, .start = 0, .lo = 0, .hi = 0 } };
+        const skip = @floor(self.offset_y / rh);
+        const frac: f32 = @floatCast(self.offset_y - skip * rh);
+        const first = @min(n, fr + @as(usize, @intFromFloat(skip)));
+        const shown: usize = @intFromFloat(@ceil((@as(f64, self.scrollViewH()) + frac) / rh));
+        return .{ frozen, .{
+            .first = first,
+            .end = @min(n, first + shown),
+            .start = self.body.y + fh - frac,
+            .lo = self.body.y + fh,
+            .hi = self.body.bottom(),
+        } };
+    }
+
+    /// The frozen columns, then the visible scrolling columns.
+    fn colBands(self: *const DataGrid) [2]Band {
+        const m = self.columns.items.len;
+        const fc = self.frozenCols();
+        const fw = self.frozenW();
+        const frozen: Band = .{ .first = 0, .end = fc, .start = self.body.x, .lo = self.body.x, .hi = self.body.x + fw };
+        var x = self.body.x + fw - self.offset_x;
+        var first = fc;
+        while (first < m and x + self.columns.items[first].width <= self.body.x + fw) : (first += 1) x += self.columns.items[first].width;
+        const start = x;
+        var end = first;
+        while (end < m and x < self.body.right()) : (end += 1) x += self.columns.items[end].width;
+        return .{ frozen, .{ .first = first, .end = end, .start = start, .lo = self.body.x + fw, .hi = self.body.right() } };
     }
 
     fn pageRows(self: *const DataGrid) usize {
-        return @max(1, @as(usize, @intFromFloat(self.body.h / self.rowHeight())) -| 1);
+        return @max(1, @as(usize, @intFromFloat(self.scrollViewH() / self.rowHeight())) -| 1);
     }
 
     fn hitAt(self: *const DataGrid, p: gfx.Point) Hit {
         const hr = self.headerRect();
         if (p.x < self.body.x or p.x >= self.body.right() + edge_grab) return .none;
-        const cx = p.x - self.body.x + self.offset_x;
         if (p.y >= hr.y and p.y < hr.bottom()) {
             // The nearest right edge within reach wins over the header under the pointer.
-            var right: f32 = 0;
+            const fw = self.frozenW();
             var best: ?usize = null;
             var best_d: f32 = edge_grab + 1;
             for (self.columns.items, 0..) |c, i| {
-                right += c.width;
-                const d = @abs(cx - right);
-                if (c.resizable and d <= edge_grab and d < best_d) {
+                if (!c.resizable) continue;
+                const right = self.colX(i) + c.width;
+                // Scrolled columns hidden under the frozen ones don't count.
+                if (i >= self.frozenCols() and right <= self.body.x + fw) continue;
+                const d = @abs(p.x - right);
+                if (d <= edge_grab and d < best_d) {
                     best = i;
                     best_d = d;
                 }
             }
             if (best) |i| return .{ .edge = i };
-            if (p.x >= self.body.right()) return .none;
-            return if (self.colAt(cx)) |i| .{ .header = i } else .none;
+            return if (self.colAtLocal(p.x)) |i| .{ .header = i } else .none;
         }
-        if (p.y < self.body.y or p.y >= self.body.bottom() or p.x >= self.body.right()) return .none;
-        const row: usize = @intFromFloat(@floor((@as(f64, p.y - self.body.y) + self.offset_y) / self.rowHeight()));
-        if (row >= self.rowCount()) return .none;
-        const col = self.colAt(cx) orelse return .none;
+        const row = self.rowAtLocal(p.y) orelse return .none;
+        if (p.x >= self.body.right()) return .none;
+        if (self.view.sourceRow(row) == null) {
+            // Group headers span the whole width.
+            return .{ .cell = .{ .row = row, .col = self.colAtLocal(p.x) orelse if (self.current) |c| c.col else 0 } };
+        }
+        const col = self.colAtLocal(p.x) orelse return .none;
         return .{ .cell = .{ .row = row, .col = col } };
     }
 
     /// Where a column dragged to local x would land (0...columns.len).
     fn dropTarget(self: *const DataGrid, x: f32) usize {
-        const cx = x - self.body.x + self.offset_x;
-        var left: f32 = 0;
-        for (self.columns.items, 0..) |c, i| {
-            if (cx < left + c.width / 2) return i;
-            left += c.width;
+        const m = self.columns.items.len;
+        if (x < self.body.x) return 0;
+        const c = self.colAtLocal(@min(x, self.body.right() - 1)) orelse return m;
+        const mid = self.colX(c) + self.columns.items[c].width / 2;
+        return if (x < mid) c else c + 1;
+    }
+
+    // ------------------------------------------------------------ editing
+
+    /// How the cell at `p` is edited (`.none`: not at all).
+    pub fn editorAt(self: *const DataGrid, p: CellPos) Editor {
+        if (p.row >= self.rowCount() or p.col >= self.columns.items.len) return .none;
+        const src_row = self.view.sourceRow(p.row) orelse return .none;
+        var scratch: [DataSource.scratch_len]u8 = undefined;
+        return self.editorFor(&self.columns.items[p.col], self.source.cell(src_row, self.columns.items[p.col].field, &scratch));
+    }
+
+    fn editorFor(self: *const DataGrid, col: *const Column, v: CellValue) Editor {
+        if (self.read_only or !self.source.canSet()) return .none;
+        return switch (col.editor) {
+            .auto => if (v == .boolean) .check else .text,
+            .choice => if (col.choices.len > 0) .choice else .text,
+            else => col.editor,
+        };
+    }
+
+    /// Columns whose cells may draw as check boxes.
+    fn mayBeCheck(self: *const DataGrid, col: *const Column) bool {
+        if (self.read_only or !self.source.canSet()) return false;
+        return col.editor == .auto or col.editor == .check;
+    }
+
+    pub fn isEditing(self: *const DataGrid) bool {
+        return self.editing != null;
+    }
+
+    /// Opens the editor on `pos` (null: the current cell). `initial` replaces the text (the
+    /// first typed character); otherwise the caret goes after the value. Check cells toggle.
+    /// Returns whether editing started (or the check box toggled).
+    pub fn beginEdit(self: *DataGrid, pos: ?CellPos, initial: ?[]const u8) bool {
+        if (self.editing != null and !self.commitEdit()) return false;
+        const p = pos orelse self.current orelse return false;
+        const kind = self.editorAt(p);
+        if (kind == .none) return false;
+        const src_row = self.view.sourceRow(p.row).?;
+        const col = &self.columns.items[p.col];
+        var scratch: [DataSource.scratch_len]u8 = undefined;
+        const v = self.source.cell(src_row, col.field, &scratch);
+        if (!(self.current != null and self.current.?.eql(p))) self.setCurrent(p);
+        const ui = self.base.ui orelse return false;
+        switch (kind) {
+            .check => return self.store(p, .{ .boolean = !(v == .boolean and v.boolean) }, true),
+            .text, .auto => {
+                var buf: [DataSource.scratch_len]u8 = undefined;
+                const text = initial orelse editText(v, col.format, &buf);
+                self.editor.setText(text) catch return false;
+                self.editor.select(text.len, text.len);
+                self.editing = .{ .pos = p, .kind = .text };
+                self.editor.base.setVisible(true);
+                self.revealCurrent();
+                ui.setFocus(&self.editor.base);
+            },
+            .choice => {
+                self.chooser.setItems(col.choices) catch return false;
+                var buf: [DataSource.scratch_len]u8 = undefined;
+                const text = source_mod.formatValue(v, col.format, &buf);
+                var sel: ?usize = null;
+                for (col.choices, 0..) |c, i| if (std.mem.eql(u8, c, text)) {
+                    sel = i;
+                    break;
+                };
+                self.chooser.setSelected(sel);
+                self.editing = .{ .pos = p, .kind = .choice };
+                self.chooser.base.setVisible(true);
+                self.revealCurrent();
+                ui.setFocus(&self.chooser.base);
+                ui.layoutIfNeeded();
+                self.chooser.open();
+            },
+            .none => unreachable,
         }
-        return self.columns.items.len;
+        self.base.invalidate();
+        return true;
+    }
+
+    /// Stores the editor's value. False (and the editor stays open) if the source refused
+    /// it or it isn't a valid value for the cell.
+    pub fn commitEdit(self: *DataGrid) bool {
+        const e = self.editing orelse return true;
+        const text = switch (e.kind) {
+            .text => self.editor.text(),
+            .choice => self.chooser.selectedText() orelse return blk: {
+                self.endEdit();
+                break :blk true;
+            },
+        };
+        if (!self.storeText(e.pos, text, true)) return false;
+        self.endEdit();
+        return true;
+    }
+
+    /// Closes the editor without storing anything.
+    pub fn cancelEdit(self: *DataGrid) void {
+        self.endEdit();
+    }
+
+    fn commitOrCancel(self: *DataGrid) bool {
+        if (self.editing == null) return true;
+        if (self.commitEdit()) return true;
+        self.cancelEdit();
+        return false;
+    }
+
+    fn endEdit(self: *DataGrid) void {
+        if (self.editing == null) return;
+        self.editing = null; // first: the focus change below must not commit again
+        if (self.base.ui) |ui| {
+            if (ui.focused == &self.editor.base or ui.focused == &self.chooser.base) ui.setFocus(&self.base);
+        }
+        self.chooser.close();
+        self.editor.base.setVisible(false);
+        self.chooser.base.setVisible(false);
+        self.base.invalidate();
+    }
+
+    fn onEditorBlur(self: *DataGrid, _: *TextBox) void {
+        if (self.editing) |e| if (e.kind == .text) {
+            _ = self.commitOrCancel();
+        };
+    }
+
+    fn onChooserBlur(self: *DataGrid, _: *ComboBox) void {
+        if (self.editing) |e| if (e.kind == .choice) {
+            _ = self.commitOrCancel();
+        };
+    }
+
+    fn onChoice(self: *DataGrid, _: *ComboBox) void {
+        if (self.editing) |e| if (e.kind == .choice) {
+            _ = self.commitOrCancel();
+        };
+    }
+
+    /// Text for the editor: the value without thousands separators or a custom format.
+    fn editText(v: CellValue, f: Format, buf: []u8) []const u8 {
+        return switch (v) {
+            .none => "",
+            .text => |s| s,
+            .boolean => |b| if (b) f.true_text else f.false_text,
+            .int => |i| std.fmt.bufPrint(buf, "{d}", .{i}) catch "",
+            .float => |x| std.fmt.bufPrint(buf, "{d}", .{x}) catch "",
+        };
+    }
+
+    /// Parses `text` as the cell's kind of value and stores it.
+    fn storeText(self: *DataGrid, p: CellPos, text: []const u8, notify: bool) bool {
+        const src_row = self.view.sourceRow(p.row) orelse return false;
+        const col = &self.columns.items[p.col];
+        var scratch: [DataSource.scratch_len]u8 = undefined;
+        const v = self.source.cell(src_row, col.field, &scratch);
+        var buf: [DataSource.scratch_len]u8 = undefined;
+        const parsed = source_mod.parseValue(text, v, col.format, &buf) orelse return false;
+        return self.store(p, parsed, notify);
+    }
+
+    fn store(self: *DataGrid, p: CellPos, v: CellValue, notify: bool) bool {
+        const src_row = self.view.sourceRow(p.row) orelse return false;
+        if (!self.source.setCell(src_row, self.columns.items[p.col].field, v)) return false;
+        self.dropCached(src_row, self.columns.items[p.col].field);
+        self.base.invalidate();
+        if (notify) self.on_cells_changed.call(self);
+        return true;
+    }
+
+    // ------------------------------------------------------------ clipboard
+
+    /// The selection (or the current cell) as tab-separated text, in `gpa`. Group header
+    /// rows are left out; unselected cells inside the selection's bounds are empty.
+    pub fn selectionText(self: *DataGrid, gpa: std.mem.Allocator) !?[]u8 {
+        const b = self.selection.bounds() orelse if (self.current) |c| Range.cell(c) else return null;
+        const single = self.selection.ranges.items.len <= 1;
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        var buf: [DataSource.scratch_len * 2]u8 = undefined;
+        var row = b.top;
+        while (row <= b.bottom) : (row += 1) {
+            if (self.view.sourceRow(row) == null) continue;
+            for (b.left..b.right + 1) |col| {
+                if (col > b.left) try out.append(gpa, '\t');
+                if (single or self.selection.contains(row, col)) try tsv.appendField(&out, gpa, self.cellText(row, col, &buf));
+            }
+            try out.appendSlice(gpa, "\r\n");
+        }
+        return try out.toOwnedSlice(gpa);
+    }
+
+    /// Ctrl+C.
+    pub fn copy(self: *DataGrid) void {
+        const ui = self.base.ui orelse return;
+        const text = (self.selectionText(self.base.gpa) catch return) orelse return;
+        defer self.base.gpa.free(text);
+        ui.platform.setClipboardText(text) catch {};
+    }
+
+    /// Ctrl+V: pastes the clipboard's text (see `pasteText`).
+    pub fn paste(self: *DataGrid) void {
+        const ui = self.base.ui orelse return;
+        const text = (ui.platform.clipboardText(self.base.gpa) catch return) orelse return;
+        defer self.base.gpa.free(text);
+        _ = self.pasteText(text);
+    }
+
+    /// Writes tab-separated `text` into the grid from the selection's top-left cell (a
+    /// single value fills the whole selection), skipping cells that can't be edited or
+    /// don't accept the value. Returns how many cells changed.
+    pub fn pasteText(self: *DataGrid, text: []const u8) usize {
+        if (self.read_only or !self.source.canSet()) return 0;
+        const n = self.rowCount();
+        const m = self.columns.items.len;
+        if (n == 0 or m == 0) return 0;
+        _ = self.commitOrCancel();
+        var arena_state: std.heap.ArenaAllocator = .init(self.base.gpa);
+        defer arena_state.deinit();
+        const rows = tsv.parse(arena_state.allocator(), text) catch return 0;
+        if (rows.len == 0) return 0;
+        const origin: CellPos = if (self.selection.bounds()) |b| .{ .row = b.top, .col = b.left } else self.current orelse .{ .row = 0, .col = 0 };
+        var changed: usize = 0;
+
+        if (rows.len == 1 and rows[0].len == 1 and !self.selection.isEmpty() and !self.selection.isSingleCell()) {
+            // One value into every selected cell.
+            for (self.selection.ranges.items) |r| {
+                var row = r.top;
+                while (row <= r.bottom) : (row += 1) {
+                    for (r.left..r.right + 1) |col| {
+                        const p: CellPos = .{ .row = row, .col = col };
+                        if (self.pasteable(p) and self.storeText(p, rows[0][0], false)) changed += 1;
+                    }
+                }
+            }
+        } else {
+            var row = origin.row;
+            var last: CellPos = origin;
+            for (rows) |fields| {
+                while (row < n and self.view.sourceRow(row) == null) row += 1;
+                if (row >= n) break;
+                for (fields, 0..) |f, j| {
+                    const col = origin.col + j;
+                    if (col >= m) break;
+                    const p: CellPos = .{ .row = row, .col = col };
+                    if (self.pasteable(p) and self.storeText(p, f, false)) changed += 1;
+                    last.col = @max(last.col, col);
+                }
+                last.row = row;
+                row += 1;
+            }
+            self.selection.set(self.base.gpa, .of(origin, last));
+            self.anchor = origin;
+        }
+        self.base.invalidate();
+        if (changed > 0) self.on_cells_changed.call(self);
+        return changed;
+    }
+
+    fn pasteable(self: *const DataGrid, p: CellPos) bool {
+        return switch (self.editorAt(p)) {
+            .none => false,
+            else => true,
+        };
     }
 
     // ------------------------------------------------------------ text cache
@@ -590,8 +1177,25 @@ pub const DataGrid = struct {
         self.cache.clearRetainingCapacity();
     }
 
+    /// Forgets the layouts of one cell (any width).
+    fn dropCached(self: *DataGrid, src_row: usize, field: usize) void {
+        var stale: [8]CacheKey = undefined;
+        var count: usize = 0;
+        var it = self.cache.iterator();
+        while (it.next()) |e| {
+            if (e.key_ptr.row == src_row and e.key_ptr.field == field and count < stale.len) {
+                stale[count] = e.key_ptr.*;
+                count += 1;
+            }
+        }
+        for (stale[0..count]) |k| if (self.cache.fetchRemove(k)) |kv| {
+            var l = kv.value.layout;
+            l.deinit();
+        };
+    }
+
     /// The layout of a cell's text, from the cache when possible. Valid until the next call.
-    fn cellLayout(self: *DataGrid, ui: *Ui, src_row: usize, col: *const Column, width: f32) ?*gfx.TextLayout {
+    fn cellLayout(self: *DataGrid, ui: *Ui, src_row: usize, col: *const Column, width: f32, value: ?CellValue) ?*gfx.TextLayout {
         if (src_row > std.math.maxInt(u32)) return null;
         const key: CacheKey = .{ .row = @intCast(src_row), .field = @truncate(col.field), .width = @bitCast(width) };
         const gop = self.cache.getOrPut(self.base.gpa, key) catch return null;
@@ -601,7 +1205,7 @@ pub const DataGrid = struct {
         }
         var scratch: [DataSource.scratch_len]u8 = undefined;
         var fbuf: [DataSource.scratch_len]u8 = undefined;
-        const v = self.source.cell(src_row, col.field, &scratch);
+        const v = value orelse self.source.cell(src_row, col.field, &scratch);
         const text = source_mod.formatValue(v, col.format, &fbuf);
         const layout = gfx.TextLayout.init(ui.textSystem(), text, ui.theme.body, .{
             .max_width = width,
@@ -630,13 +1234,17 @@ pub const DataGrid = struct {
         };
     }
 
-    /// The alignment column `col` shows its values with (sampled from the first row in view).
+    /// The alignment column `col` shows its values with (sampled from a data row in view).
     fn columnAlign(self: *const DataGrid, col: *const Column) gfx.TextAlign {
         if (col.align_x) |a| return a;
-        const range = self.visibleRows();
-        if (range.first >= range.end) return .leading;
         var scratch: [DataSource.scratch_len]u8 = undefined;
-        return self.source.cell(self.view.sourceRow(range.first), col.field, &scratch).defaultAlign();
+        for (self.rowBands()) |band| {
+            for (band.first..@min(band.end, band.first + 4)) |row| {
+                const src_row = self.view.sourceRow(row) orelse continue;
+                return self.source.cell(src_row, col.field, &scratch).defaultAlign();
+            }
+        }
+        return .leading;
     }
 
     fn onVBar(self: *DataGrid, bar: *ScrollBar) void {
@@ -654,6 +1262,7 @@ pub const DataGrid = struct {
         self.clearCache();
         self.cache.deinit(w.gpa);
         self.view.deinit(w.gpa);
+        self.selection.deinit(w.gpa);
         self.freeColumns();
         w.gpa.destroy(self);
     }
@@ -676,7 +1285,7 @@ pub const DataGrid = struct {
         const sb = ui.theme.scrollbar_size;
         const avail_w = @max(0, inner.w);
         const avail_h = @max(0, inner.h - self.header_height);
-        const ey = self.extentY();
+        const ey = @as(f64, @floatFromInt(self.rowCount())) * self.rowHeight();
         const tw = self.totalWidth();
         var need_v = ey > avail_h;
         const need_h = tw > avail_w - (if (need_v) sb else 0);
@@ -687,13 +1296,16 @@ pub const DataGrid = struct {
             .w = @max(0, avail_w - (if (need_v) sb else 0)),
             .h = @max(0, avail_h - (if (need_h) sb else 0)),
         };
-        // The bars' f32 range is coarse for huge extents; the grid keeps its own f64 offset.
-        self.vbar.setRange(@floatCast(ey), self.body.h);
-        self.hbar.setRange(tw, self.body.w);
-        self.vbar.base.arrange(ui, .{ .x = self.body.right(), .y = self.body.y, .w = sb, .h = self.body.h });
-        self.hbar.base.arrange(ui, .{ .x = self.body.x, .y = self.body.bottom(), .w = self.body.w, .h = sb });
-        self.offset_y = std.math.clamp(self.offset_y, 0, @max(0, ey - self.body.h));
-        self.offset_x = std.math.clamp(self.offset_x, 0, @max(0, tw - self.body.w));
+        // The bars cover the scrolling part. Their f32 range is coarse for huge extents; the
+        // grid keeps its own f64 offset.
+        const fh = self.frozenH();
+        const fw = self.frozenW();
+        self.vbar.setRange(@floatCast(self.scrollExtentY()), self.scrollViewH());
+        self.hbar.setRange(self.scrollExtentX(), self.scrollViewW());
+        self.vbar.base.arrange(ui, .{ .x = self.body.right(), .y = self.body.y + fh, .w = sb, .h = @max(0, self.body.h - fh) });
+        self.hbar.base.arrange(ui, .{ .x = self.body.x + fw, .y = self.body.bottom(), .w = @max(0, self.body.w - fw), .h = sb });
+        self.offset_y = std.math.clamp(self.offset_y, 0, @max(0, self.scrollExtentY() - self.scrollViewH()));
+        self.offset_x = std.math.clamp(self.offset_x, 0, @max(0, self.scrollExtentX() - self.scrollViewW()));
         _ = self.vbar.setValue(@floatCast(self.offset_y));
         _ = self.hbar.setValue(self.offset_x);
         if (self.reveal_pending) {
@@ -703,6 +1315,13 @@ pub const DataGrid = struct {
                 self.scrollToColumn(c.col);
             }
         }
+        // The editor sits on its cell.
+        if (self.editing) |e| {
+            const r = self.cellRect(e.pos);
+            const ed: *Widget = if (e.kind == .text) &self.editor.base else &self.chooser.base;
+            _ = ed.measure(ui, r.size());
+            ed.arrange(ui, r);
+        }
     }
 
     fn paint(w: *Widget, ctx: *core.PaintContext) void {
@@ -710,8 +1329,6 @@ pub const DataGrid = struct {
         const t = ctx.theme;
         const c = ctx.canvas;
         const b = w.localBounds();
-        const enabled = w.isEnabled();
-        const text_color = if (enabled) t.text else t.text_disabled;
         self.frame +%= 1;
         if (!self.cache_style.eql(t.body)) {
             self.clearCache();
@@ -724,89 +1341,217 @@ pub const DataGrid = struct {
         defer c.popClip();
 
         const hr = self.headerRect();
+        const rows = self.rowBands();
+        const cols = self.colBands();
         const rh = self.rowHeight();
-        const range = self.visibleRows();
-        const frac: f32 = @floatCast(self.offset_y - @as(f64, @floatFromInt(range.first)) * rh);
-        const rows_bottom = @min(self.body.bottom(), self.body.y - frac + @as(f32, @floatFromInt(range.end - range.first)) * rh);
-
-        // ---- cells
-        c.pushClip(self.body);
-        var cells_drawn: usize = 0;
-        var row = range.first;
-        while (row < range.end) : (row += 1) {
-            const y = self.body.y - frac + @as(f32, @floatFromInt(row - range.first)) * rh;
-            const row_rect: gfx.Rect = .{ .x = self.body.x, .y = y, .w = self.body.w, .h = rh };
-            const is_current_row = if (self.current) |cur| cur.row == row else false;
-            if (is_current_row) {
-                c.fillRect(row_rect, if (w.flags.focused) t.subtle_selected else t.subtle_selected.lerp(t.control_bg, 0.5));
-            } else if (self.hot_row == row and enabled and self.drag == .none) {
-                c.fillRect(row_rect, t.subtle_hover);
-            }
-            const src_row = self.view.sourceRow(row);
-            var left: f32 = 0;
-            for (self.columns.items) |*col| {
-                const x = self.toLocalX(left);
-                left += col.width;
-                if (x + col.width <= self.body.x) continue;
-                if (x >= self.body.right()) break;
-                const text_w = @max(0, col.width - 2 * cell_pad);
-                if (text_w <= 0) continue;
-                const layout = self.cellLayout(ctx.ui, src_row, col, text_w) orelse continue;
-                cells_drawn += 1;
-                const s = layout.size();
-                c.pushClip(.{ .x = x, .y = y, .w = col.width, .h = rh });
-                c.drawText(layout, .{ .x = x + cell_pad, .y = y + (rh - s.h) / 2 }, text_color);
-                c.popClip();
-            }
-            if (self.gridlines) c.fillRect(.{ .x = self.body.x, .y = y + rh - 1, .w = @min(self.body.w, self.toLocalX(left) - self.body.x), .h = 1 }, t.divider);
-        }
-        if (self.gridlines) {
-            var left: f32 = 0;
-            for (self.columns.items) |col| {
-                left += col.width;
-                const x = self.toLocalX(left) - 1;
-                if (x < self.body.x) continue;
-                if (x >= self.body.right()) break;
-                c.fillRect(.{ .x = x, .y = self.body.y, .w = 1, .h = rows_bottom - self.body.y }, t.divider);
-            }
-        }
-        // The current cell.
-        if (self.current) |cur| if (cur.row >= range.first and cur.row < range.end and w.flags.focused) {
-            const y = self.body.y - frac + @as(f32, @floatFromInt(cur.row - range.first)) * rh;
-            const x = self.toLocalX(self.colLeft(cur.col));
-            const r: gfx.Rect = .{ .x = x + 1, .y = y + 1, .w = self.columns.items[cur.col].width - 3, .h = rh - 3 };
-            c.strokeRect(r, if (enabled) t.accent else t.text_disabled, 2);
+        const last_row_bottom = blk: {
+            const band = if (rows[1].end > rows[1].first) rows[1] else rows[0];
+            if (band.end == band.first) break :blk self.body.y;
+            break :blk @min(band.hi, band.start + @as(f32, @floatFromInt(band.end - band.first)) * rh);
         };
-        c.popClip();
+
+        // ---- cells, pane by pane
+        var cells_drawn: usize = 0;
+        for (rows) |rb| for (cols) |cb| {
+            cells_drawn += self.paintPane(ctx, rb, cb);
+        };
+        // ---- group header rows, across the whole width
+        for (rows) |rb| self.paintGroupRows(ctx, rb);
+        // ---- the current cell
+        if (self.current) |cur| if (w.flags.focused or self.editing != null) {
+            const clip = self.paneClip(cur);
+            c.pushClip(clip);
+            if (self.view.sourceRow(cur.row) == null) {
+                const y = self.rowY(cur.row);
+                c.strokeRect(.{ .x = self.body.x + 1, .y = y + 1, .w = self.body.w - 3, .h = rh - 3 }, t.accent, 2);
+            } else if (self.editing == null) {
+                const r = self.cellRect(cur);
+                c.strokeRect(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 3, .h = r.h - 3 }, if (w.isEnabled()) t.accent else t.text_disabled, 2);
+            }
+            c.popClip();
+        };
         self.evict(cells_drawn);
 
         // ---- header
         c.fillRect(.{ .x = inner.x, .y = hr.y, .w = inner.w, .h = hr.h }, t.surface);
         c.fillRect(.{ .x = inner.x, .y = hr.bottom() - 1, .w = inner.w, .h = 1 }, t.control_border);
-        c.pushClip(hr);
-        var left: f32 = 0;
-        for (self.columns.items, 0..) |*col, i| {
-            const x = self.toLocalX(left);
-            left += col.width;
-            if (x + col.width <= hr.x) continue;
-            if (x >= hr.right()) break;
-            self.paintHeader(ctx, col, i, .{ .x = x, .y = hr.y, .w = col.width, .h = hr.h - 1 }, false);
+        for (cols) |cb| {
+            if (cb.hi <= cb.lo) continue;
+            c.pushClip(.{ .x = cb.lo, .y = hr.y, .w = cb.hi - cb.lo, .h = hr.h });
+            var x = cb.start;
+            for (cb.first..cb.end) |i| {
+                const col = &self.columns.items[i];
+                self.paintHeader(ctx, col, i, .{ .x = x, .y = hr.y, .w = col.width, .h = hr.h - 1 }, false);
+                x += col.width;
+            }
+            c.popClip();
         }
-        c.popClip();
+
+        // ---- the freeze lines
+        const fw = self.frozenW();
+        const fh = self.frozenH();
+        if (self.frozenCols() > 0) c.fillRect(.{ .x = self.body.x + fw - 1, .y = hr.y, .w = 1, .h = @max(last_row_bottom, self.body.y) - hr.y }, t.control_border_strong);
+        if (self.frozenRows() > 0) c.fillRect(.{ .x = self.body.x, .y = self.body.y + fh - 1, .w = @min(self.body.w, self.totalWidth()), .h = 1 }, t.control_border_strong);
 
         // ---- a column being moved: its header under the pointer, and where it would land
         if (self.drag == .reorder) {
             const d = self.drag.reorder;
             const col = &self.columns.items[d.col];
-            const gx = d.x - d.grab;
-            const ghost: gfx.Rect = .{ .x = gx, .y = hr.y, .w = col.width, .h = hr.h - 1 };
+            const ghost: gfx.Rect = .{ .x = d.x - d.grab, .y = hr.y, .w = col.width, .h = hr.h - 1 };
             self.paintHeader(ctx, col, d.col, ghost, true);
-            const tx = self.toLocalX(self.colLeft(d.target));
+            const m = self.columns.items.len;
+            const tx = if (d.target < m) self.colX(d.target) else self.colX(m - 1) + self.columns.items[m - 1].width;
             const lx = std.math.clamp(tx - 1, self.body.x, self.body.right() - 2);
-            c.fillRect(.{ .x = lx, .y = hr.y, .w = 2, .h = rows_bottom - hr.y }, t.accent);
+            c.fillRect(.{ .x = lx, .y = hr.y, .w = 2, .h = @max(last_row_bottom, self.body.y) - hr.y }, t.accent);
         }
         ctx.focusRing(w, b, t.radius);
         c.strokeRoundRect(b, t.radius, t.control_border, 1);
+    }
+
+    /// The data cells of one pane. Returns how many were drawn.
+    fn paintPane(self: *DataGrid, ctx: *core.PaintContext, rb: Band, cb: Band) usize {
+        if (rb.end <= rb.first or cb.end <= cb.first or rb.hi <= rb.lo or cb.hi <= cb.lo) return 0;
+        const t = ctx.theme;
+        const c = ctx.canvas;
+        const w = &self.base;
+        const enabled = w.isEnabled();
+        const text_color = if (enabled) t.text else t.text_disabled;
+        const rh = self.rowHeight();
+        const show_selection = !self.selection.isSingleCell() and !self.selection.isEmpty();
+        const sel_color = if (w.flags.focused or self.editing != null) t.subtle_selected else t.subtle_selected.lerp(t.control_bg, 0.5);
+        c.pushClip(.{ .x = cb.lo, .y = rb.lo, .w = cb.hi - cb.lo, .h = rb.hi - rb.lo });
+        defer c.popClip();
+        var drawn: usize = 0;
+        var y = rb.start;
+        var row = rb.first;
+        while (row < rb.end) : ({
+            row += 1;
+            y += rh;
+        }) {
+            const src_row = self.view.sourceRow(row) orelse continue;
+            const is_current_row = if (self.current) |cur| cur.row == row else false;
+            const row_w = @min(cb.hi, cb.start + self.bandWidth(cb)) - cb.lo;
+            const row_rect: gfx.Rect = .{ .x = cb.lo, .y = y, .w = row_w, .h = rh };
+            if (is_current_row and !show_selection) {
+                c.fillRect(row_rect, sel_color.lerp(t.control_bg, 0.4));
+            } else if (self.hot_row == row and enabled and self.drag == .none) {
+                c.fillRect(row_rect, t.subtle_hover);
+            }
+            var x = cb.start;
+            for (cb.first..cb.end) |ci| {
+                const col = &self.columns.items[ci];
+                defer x += col.width;
+                const cell: gfx.Rect = .{ .x = x, .y = y, .w = col.width, .h = rh };
+                if (show_selection and self.selection.contains(row, ci)) c.fillRect(cell, sel_color);
+                if (self.gridlines) {
+                    c.fillRect(.{ .x = x, .y = y + rh - 1, .w = col.width, .h = 1 }, t.divider);
+                    c.fillRect(.{ .x = x + col.width - 1, .y = y, .w = 1, .h = rh }, t.divider);
+                }
+                if (self.editing) |e| if (e.pos.row == row and e.pos.col == ci) continue;
+                // Editable booleans draw as check boxes.
+                var value: ?CellValue = null;
+                var scratch: [DataSource.scratch_len]u8 = undefined;
+                if (self.mayBeCheck(col)) {
+                    const v = self.source.cell(src_row, col.field, &scratch);
+                    value = v;
+                    if (self.editorFor(col, v) == .check) {
+                        drawCheck(c, t, checkRect(cell), v == .boolean and v.boolean, enabled);
+                        drawn += 1;
+                        continue;
+                    }
+                }
+                const text_w = @max(0, col.width - 2 * cell_pad);
+                if (text_w <= 0) continue;
+                const layout = self.cellLayout(ctx.ui, src_row, col, text_w, value) orelse continue;
+                drawn += 1;
+                const s = layout.size();
+                c.pushClip(cell.intersect(.{ .x = cb.lo, .y = rb.lo, .w = cb.hi - cb.lo, .h = rb.hi - rb.lo }));
+                c.drawText(layout, .{ .x = x + cell_pad, .y = y + (rh - s.h) / 2 }, text_color);
+                c.popClip();
+            }
+        }
+        return drawn;
+    }
+
+    fn bandWidth(self: *const DataGrid, cb: Band) f32 {
+        var wsum: f32 = 0;
+        for (self.columns.items[cb.first..cb.end]) |col| wsum += col.width;
+        return wsum;
+    }
+
+    fn checkRect(cell: gfx.Rect) gfx.Rect {
+        return .{ .x = cell.x + (cell.w - check_size) / 2, .y = cell.y + (cell.h - check_size) / 2, .w = check_size, .h = check_size };
+    }
+
+    fn drawCheck(c: *gfx.Canvas, t: *const core.Theme, r: gfx.Rect, on: bool, enabled: bool) void {
+        if (on) {
+            c.fillRoundRect(r, 3, if (enabled) t.accent else t.accent_disabled);
+            const s: gfx.Stroke = .{ .width = 1.5, .cap = .round };
+            const col = if (enabled) t.on_accent else t.on_accent_disabled;
+            c.drawLine(.{ .x = r.x + 4, .y = r.y + 8.5 }, .{ .x = r.x + 7, .y = r.y + 11.5 }, col, s);
+            c.drawLine(.{ .x = r.x + 7, .y = r.y + 11.5 }, .{ .x = r.x + 12, .y = r.y + 5 }, col, s);
+        } else {
+            c.fillRoundRect(r, 3, t.control_bg);
+            c.strokeRoundRect(r.inset(0.5), 3, if (enabled) t.control_border_strong else t.text_disabled, 1);
+        }
+    }
+
+    /// Group header rows in one row band: chevron, "Column: value" and the row count.
+    fn paintGroupRows(self: *DataGrid, ctx: *core.PaintContext, rb: Band) void {
+        if (!self.view.isGrouped() or rb.end <= rb.first or rb.hi <= rb.lo) return;
+        const t = ctx.theme;
+        const c = ctx.canvas;
+        const rh = self.rowHeight();
+        const enabled = self.base.isEnabled();
+        const gf = self.view.group_field.?;
+        const gcol = self.columnOfField(gf);
+        const width = @min(self.body.w, self.totalWidth());
+        c.pushClip(.{ .x = self.body.x, .y = rb.lo, .w = self.body.w, .h = rb.hi - rb.lo });
+        defer c.popClip();
+        var y = rb.start;
+        var row = rb.first;
+        while (row < rb.end) : ({
+            row += 1;
+            y += rh;
+        }) {
+            const gi = switch (self.view.entry(row)) {
+                .group => |g| g,
+                .row => continue,
+            };
+            const g = self.view.groups.items[gi];
+            const r: gfx.Rect = .{ .x = self.body.x, .y = y, .w = width, .h = rh };
+            c.fillRect(r, if (self.hot_row == row and enabled and self.drag == .none) t.subtle_hover.lerp(t.surface, 0.3) else t.surface);
+            if (self.selection.contains(row, 0) and !self.selection.isSingleCell()) c.fillRect(r, t.subtle_selected);
+            c.fillRect(.{ .x = r.x, .y = y + rh - 1, .w = r.w, .h = 1 }, t.control_border);
+            const muted = if (enabled) t.text_muted else t.text_disabled;
+            drawChevron(c, .{ .x = r.x + group_chevron_w / 2, .y = y + rh / 2 }, g.expanded, muted);
+
+            var label_buf: [DataSource.scratch_len * 3]u8 = undefined;
+            var scratch: [DataSource.scratch_len]u8 = undefined;
+            var fbuf: [DataSource.scratch_len]u8 = undefined;
+            const first_row = self.view.order.items[g.start];
+            const v = self.source.cell(first_row, gf, &scratch);
+            const fmt: Format = if (gcol) |ci| self.columns.items[ci].format else .{};
+            var value_text = source_mod.formatValue(v, fmt, &fbuf);
+            if (value_text.len == 0) value_text = "(blank)";
+            const title = if (gcol) |ci| self.columns.items[ci].title else "Group";
+            const label = std.fmt.bufPrint(&label_buf, "{s}: {s}", .{ title, value_text }) catch value_text;
+            var x = r.x + group_chevron_w;
+            if (gfx.TextLayout.init(ctx.ui.textSystem(), label, t.body_strong, .{ .max_width = @max(0, r.w - group_chevron_w - 100), .ellipsis = true })) |l| {
+                var layout = l;
+                defer layout.deinit();
+                const s = layout.size();
+                c.drawText(&layout, .{ .x = x, .y = y + (rh - s.h) / 2 }, if (enabled) t.text else t.text_disabled);
+                x += s.w + 10;
+            } else |_| {}
+            var count_buf: [32]u8 = undefined;
+            const count = std.fmt.bufPrint(&count_buf, "{d} rows", .{g.count}) catch "";
+            if (gfx.TextLayout.init(ctx.ui.textSystem(), count, t.caption, .{})) |l| {
+                var layout = l;
+                defer layout.deinit();
+                c.drawText(&layout, .{ .x = x, .y = y + (rh - layout.size().h) / 2 }, muted);
+            } else |_| {}
+        }
     }
 
     fn paintHeader(self: *DataGrid, ctx: *core.PaintContext, col: *const Column, i: usize, r: gfx.Rect, ghost: bool) void {
@@ -885,38 +1630,26 @@ pub const DataGrid = struct {
         }
     }
 
+    /// The event's target is the editor or the choice list (or inside them).
+    fn targetIsEditor(self: *const DataGrid, ctx: *const core.EventContext) bool {
+        return self.editor.base.isAncestorOrSelf(ctx.target) or self.chooser.base.isAncestorOrSelf(ctx.target);
+    }
+
     fn event(w: *Widget, ctx: *core.EventContext, e: core.Event) void {
         const self = w.as(DataGrid);
-        if (!ctx.isTargetOrBubble()) return;
+        if (ctx.phase == .tunnel) {
+            // Enter, Tab and Escape end an edit before the editor sees them.
+            if (self.editing != null and self.targetIsEditor(ctx)) switch (e) {
+                .key_down => |k| self.editKey(ctx, k),
+                else => {},
+            };
+            return;
+        }
+        if (self.targetIsEditor(ctx) and e != .wheel) return;
         switch (e) {
             .pointer_move => |m| self.pointerMove(m.pos),
             .pointer_leave => if (self.drag == .none) self.setHot(.none),
-            .pointer_down => |pd| {
-                if (pd.button != .left) return;
-                const hit = self.hitAt(pd.pos);
-                switch (hit) {
-                    .none => return,
-                    .edge => |i| {
-                        if (pd.clicks == 2) {
-                            self.autofit(i);
-                            self.on_columns_changed.call(self);
-                            self.drag = .none;
-                        } else {
-                            const right = self.toLocalX(self.colLeft(i) + self.columns.items[i].width);
-                            self.drag = .{ .resize = .{ .col = i, .grab = pd.pos.x - right } };
-                        }
-                    },
-                    .header => |i| self.drag = .{ .press = .{ .col = i, .x = pd.pos.x, .shift = pd.mods.shift } },
-                    .cell => |p| {
-                        self.moveCurrent(p);
-                        self.drag = .cells;
-                        if (pd.clicks == 2) self.on_activate.call(self);
-                    },
-                }
-                ctx.capture(w);
-                ctx.handle();
-                w.invalidate();
-            },
+            .pointer_down => |pd| self.pointerDown(ctx, pd),
             .pointer_up => |pu| if (pu.button == .left) {
                 const d = self.drag;
                 self.drag = .none;
@@ -955,20 +1688,73 @@ pub const DataGrid = struct {
                 }
             },
             .key_down => |k| self.keyDown(ctx, k),
+            .text => |cp| self.typed(ctx, cp),
             .focus_in, .focus_out => w.invalidate(),
             else => {},
         }
     }
 
+    fn pointerDown(self: *DataGrid, ctx: *core.EventContext, pd: platform.ButtonEvent) void {
+        const w = &self.base;
+        if (pd.button != .left) return;
+        // A click outside an open editor commits it (or drops it if the value is invalid).
+        if (self.editing != null) _ = self.commitOrCancel();
+        const hit = self.hitAt(pd.pos);
+        switch (hit) {
+            .none => return,
+            .edge => |i| {
+                if (pd.clicks == 2) {
+                    self.autofit(i);
+                    self.on_columns_changed.call(self);
+                    self.drag = .none;
+                } else {
+                    const right = self.colX(i) + self.columns.items[i].width;
+                    self.drag = .{ .resize = .{ .col = i, .grab = pd.pos.x - right } };
+                }
+            },
+            .header => |i| self.drag = .{ .press = .{ .col = i, .x = pd.pos.x, .shift = pd.mods.shift } },
+            .cell => |p| {
+                if (self.groupAt(p.row)) |g| {
+                    self.selectTo(p, pd.mods);
+                    if (pd.clicks == 2 or pd.pos.x < self.body.x + group_chevron_w) self.setGroupExpanded(p.row, !g.expanded);
+                    ctx.handle();
+                    w.invalidate();
+                    return;
+                }
+                const was_current = if (self.current) |cur| cur.eql(p) else false;
+                self.selectTo(p, pd.mods);
+                self.drag = .cells;
+                const kind = self.editorAt(p);
+                if (kind == .check and checkRect(self.cellRect(p)).inset(-3).contains(pd.pos) and pd.mods.only(.none)) {
+                    _ = self.beginEdit(p, null);
+                    self.drag = .none;
+                } else if (pd.clicks == 2) {
+                    self.drag = .none;
+                    if (kind == .text or kind == .choice) {
+                        _ = self.beginEdit(p, null);
+                    } else self.on_activate.call(self);
+                } else if (was_current and kind == .choice and pd.mods.only(.none)) {
+                    // A second click on a choice cell opens its list.
+                    self.drag = .none;
+                    _ = self.beginEdit(p, null);
+                }
+                if (self.editing != null) {
+                    ctx.handle();
+                    return;
+                }
+            },
+        }
+        ctx.capture(w);
+        ctx.handle();
+        w.invalidate();
+    }
+
     fn pointerMove(self: *DataGrid, p: gfx.Point) void {
         switch (self.drag) {
             .none => self.setHot(self.hitAt(p)),
-            .resize => |r| {
-                const left = self.toLocalX(self.colLeft(r.col));
-                self.setColumnWidth(r.col, p.x - r.grab - left);
-            },
+            .resize => |r| self.setColumnWidth(r.col, p.x - r.grab - self.colX(r.col)),
             .press => |pr| if (@abs(p.x - pr.x) > drag_threshold and self.columns.items.len > 1) {
-                const left = self.toLocalX(self.colLeft(pr.col));
+                const left = self.colX(pr.col);
                 self.drag = .{ .reorder = .{ .col = pr.col, .x = p.x, .grab = pr.x - left, .target = self.dropTarget(p.x) } };
                 self.hot_header = null;
                 self.base.invalidate();
@@ -978,10 +1764,49 @@ pub const DataGrid = struct {
                 r.target = self.dropTarget(p.x);
                 self.base.invalidate();
             },
-            .cells => switch (self.hitAt(p)) {
-                .cell => |cp| self.moveCurrent(cp),
-                else => {},
+            .cells => {
+                // Dragging extends the selection (and scrolls at the edges).
+                const q: gfx.Point = .{
+                    .x = std.math.clamp(p.x, self.body.x, self.body.right() - 1),
+                    .y = std.math.clamp(p.y, self.body.y, self.body.bottom() - 1),
+                };
+                if (p.y >= self.body.bottom()) self.setOffsetY(self.offset_y + self.rowHeight());
+                if (p.y < self.body.y + self.frozenH()) if (self.current) |cur| if (cur.row >= self.frozenRows()) self.setOffsetY(self.offset_y - self.rowHeight());
+                if (p.x >= self.body.right()) self.setOffsetX(self.offset_x + 24);
+                if (p.x < self.body.x + self.frozenW()) if (self.current) |cur| if (cur.col >= self.frozenCols()) self.setOffsetX(self.offset_x - 24);
+                switch (self.hitAt(q)) {
+                    .cell => |cp| if (self.current == null or !self.current.?.eql(cp)) self.selectTo(cp, .{ .shift = true }),
+                    else => {},
+                }
             },
+        }
+    }
+
+    /// Keys for an open editor (seen before the editor itself).
+    fn editKey(self: *DataGrid, ctx: *core.EventContext, k: platform.KeyEvent) void {
+        const e = self.editing orelse return;
+        switch (k.key) {
+            .escape => {
+                self.cancelEdit();
+                ctx.handle();
+            },
+            .enter => {
+                // An open choice list picks its highlighted item itself.
+                if (e.kind == .choice and self.chooser.isOpen()) return;
+                ctx.handle();
+                if (!self.commitEdit()) return;
+                const n = self.rowCount();
+                const row = if (k.mods.shift) e.pos.row -| 1 else @min(n - 1, e.pos.row + 1);
+                self.moveCurrent(.{ .row = row, .col = e.pos.col });
+            },
+            .tab => {
+                ctx.handle();
+                if (!self.commitEdit()) return;
+                const m = self.columns.items.len;
+                const col = if (k.mods.shift) e.pos.col -| 1 else @min(m - 1, e.pos.col + 1);
+                self.moveCurrent(.{ .row = e.pos.row, .col = col });
+            },
+            else => {},
         }
     }
 
@@ -993,6 +1818,26 @@ pub const DataGrid = struct {
         const has = self.current != null;
         const cur = self.current orelse CellPos{ .row = 0, .col = 0 };
         const ctrl = k.mods.ctrl;
+        const group = if (has) self.groupAt(cur.row) else null;
+
+        // Group rows: Left/Right collapse and expand.
+        if (group) |g| if (!ctrl and !k.mods.shift) switch (k.key) {
+            .left, .right => {
+                const want = k.key == .right;
+                if (g.expanded != want) {
+                    self.setGroupExpanded(cur.row, want);
+                    ctx.handle();
+                    return;
+                }
+            },
+            .enter, .space => {
+                self.setGroupExpanded(cur.row, !g.expanded);
+                ctx.handle();
+                return;
+            },
+            else => {},
+        };
+
         const target: ?CellPos = switch (k.key) {
             .up => if (!has) cur else .{ .row = if (ctrl) 0 else cur.row -| 1, .col = cur.col },
             .down => if (!has) cur else .{ .row = if (ctrl) n - 1 else @min(n - 1, cur.row + 1), .col = cur.col },
@@ -1005,13 +1850,65 @@ pub const DataGrid = struct {
             else => null,
         };
         if (target) |t| {
-            self.moveCurrent(t);
+            self.selectTo(t, .{ .shift = k.mods.shift });
+            // Moving up or left into the frozen panes also brings the rest back to its start.
+            if (t.row < self.frozenRows() and (k.key == .up or k.key == .page_up or (k.key == .home and ctrl))) self.setOffsetY(0);
+            if (t.col < self.frozenCols() and (k.key == .left or k.key == .home)) self.setOffsetX(0);
             ctx.handle();
             return;
         }
-        if (k.key == .enter and has and k.mods.only(.none)) {
-            self.on_activate.call(self);
-            ctx.handle();
+        const plain = k.mods.only(.none);
+        switch (k.key) {
+            .a => if (k.mods.only(.{ .ctrl = true })) {
+                self.selectAll();
+                ctx.handle();
+            },
+            .c => if (k.mods.only(.{ .ctrl = true })) {
+                self.copy();
+                ctx.handle();
+            },
+            .v => if (k.mods.only(.{ .ctrl = true })) {
+                self.paste();
+                ctx.handle();
+            },
+            .f2 => if (plain and has) {
+                _ = self.beginEdit(cur, null);
+                ctx.handle();
+            },
+            .enter => if (plain and has) {
+                ctx.handle();
+                const kind = self.editorAt(cur);
+                if (kind == .text or kind == .choice) {
+                    _ = self.beginEdit(cur, null);
+                } else self.on_activate.call(self);
+            },
+            .space => if (plain and has and self.editorAt(cur) == .check) {
+                _ = self.beginEdit(cur, null);
+                ctx.handle();
+            },
+            .escape => if (plain and !self.selection.isSingleCell() and has) {
+                self.setCurrent(cur);
+                self.on_selection_change.call(self);
+                ctx.handle();
+            },
+            else => {},
+        }
+    }
+
+    /// Typing on a cell starts editing it with what was typed.
+    fn typed(self: *DataGrid, ctx: *core.EventContext, cp: u21) void {
+        if (cp < 0x20 or cp == 0x7f) return;
+        const cur = self.current orelse return;
+        switch (self.editorAt(cur)) {
+            .text => {
+                var buf: [4]u8 = undefined;
+                const len = std.unicode.utf8Encode(cp, &buf) catch return;
+                if (self.beginEdit(cur, buf[0..len])) ctx.handle();
+            },
+            .choice => if (cp != ' ') {
+                if (self.beginEdit(cur, null)) ctx.handle();
+            },
+            else => {},
         }
     }
 
@@ -1019,3 +1916,14 @@ pub const DataGrid = struct {
         return .{ .role = .grid };
     }
 };
+
+fn drawChevron(c: *gfx.Canvas, center: gfx.Point, down: bool, color: gfx.Color) void {
+    const s: gfx.Stroke = .{ .width = 1.25, .cap = .round };
+    if (down) {
+        c.drawLine(.{ .x = center.x - 4, .y = center.y - 2 }, .{ .x = center.x, .y = center.y + 2 }, color, s);
+        c.drawLine(.{ .x = center.x, .y = center.y + 2 }, .{ .x = center.x + 4, .y = center.y - 2 }, color, s);
+    } else {
+        c.drawLine(.{ .x = center.x - 2, .y = center.y - 4 }, .{ .x = center.x + 2, .y = center.y }, color, s);
+        c.drawLine(.{ .x = center.x + 2, .y = center.y }, .{ .x = center.x - 2, .y = center.y + 4 }, color, s);
+    }
+}

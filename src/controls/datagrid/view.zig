@@ -1,10 +1,14 @@
 //! The rows a DataGrid shows, in the order it shows them: a permutation of the source's
-//! rows. Unsorted, the view is the identity and costs no memory; sorted, it is one u32 per
-//! row.
+//! rows, optionally grouped by one field. Unsorted and ungrouped, the view is the identity
+//! and costs no memory; otherwise it is one u32 per row (plus one entry per group).
 //!
 //! Sorting reads every sort column out of the source once (numbers as doubles, text copied
 //! into one buffer), then sorts row indices against those arrays, so the source is never
 //! called from inside the comparison. Ties keep the source order.
+//!
+//! Grouped, the group field is the most significant sort key, and each run of equal values
+//! becomes a group: a header row followed (when expanded) by its rows. Which groups are
+//! collapsed is remembered by value, so re-sorting keeps it.
 
 const std = @import("std");
 const src_mod = @import("source.zig");
@@ -25,35 +29,108 @@ pub const SortKey = struct {
     direction: SortDirection = .ascending,
 };
 
+/// What a view row shows.
+pub const Entry = union(enum) {
+    /// A data row: its source row.
+    row: usize,
+    /// A group header: the group's index.
+    group: usize,
+};
+
+pub const Group = struct {
+    /// Its rows: `order[start..][0..count]`.
+    start: u32,
+    count: u32,
+    /// Identifies the group's value across rebuilds.
+    key: u64,
+    expanded: bool = true,
+    /// The view row of its header.
+    view_row: usize = 0,
+};
+
 pub const View = struct {
-    /// View row → source row. Empty: the identity.
+    /// View position → source row (data rows only). Empty: the identity.
     order: std.ArrayList(u32) = .empty,
     /// Most significant first.
     keys: std.ArrayList(SortKey) = .empty,
-    /// Rows in the view (the source's count when it was last rebuilt).
+    /// Rows in the view: data rows, plus group headers when grouped.
     len: usize = 0,
+    /// The source's row count at the last rebuild.
+    source_len: usize = 0,
+    group_field: ?usize = null,
+    groups: std.ArrayList(Group) = .empty,
+    /// Keys of collapsed groups.
+    collapsed: std.AutoHashMapUnmanaged(u64, void) = .empty,
 
     pub const max_keys = 8;
 
     pub fn deinit(self: *View, gpa: std.mem.Allocator) void {
         self.order.deinit(gpa);
         self.keys.deinit(gpa);
+        self.groups.deinit(gpa);
+        self.collapsed.deinit(gpa);
     }
 
     pub fn isSorted(self: *const View) bool {
         return self.keys.items.len > 0;
     }
 
-    /// The source row shown at `view_row`.
-    pub fn sourceRow(self: *const View, view_row: usize) usize {
-        return if (self.order.items.len == 0) view_row else self.order.items[view_row];
+    pub fn isGrouped(self: *const View) bool {
+        return self.group_field != null;
     }
 
-    /// Where `source_row` is shown (a linear search when sorted).
+    /// What view row `view_row` shows.
+    pub fn entry(self: *const View, view_row: usize) Entry {
+        if (self.group_field == null) return .{ .row = self.dataRow(view_row) };
+        const gi = self.groupOf(view_row);
+        const g = self.groups.items[gi];
+        if (view_row == g.view_row) return .{ .group = gi };
+        return .{ .row = self.dataRow(g.start + (view_row - g.view_row - 1)) };
+    }
+
+    /// The source row shown at `view_row` (null: a group header).
+    pub fn sourceRow(self: *const View, view_row: usize) ?usize {
+        return switch (self.entry(view_row)) {
+            .row => |r| r,
+            .group => null,
+        };
+    }
+
+    fn dataRow(self: *const View, pos: usize) usize {
+        return if (self.order.items.len == 0) pos else self.order.items[pos];
+    }
+
+    /// The group whose header or rows hold `view_row`.
+    fn groupOf(self: *const View, view_row: usize) usize {
+        const items = self.groups.items;
+        var lo: usize = 0;
+        var hi: usize = items.len;
+        while (hi - lo > 1) {
+            const mid = (lo + hi) / 2;
+            if (items[mid].view_row <= view_row) lo = mid else hi = mid;
+        }
+        return lo;
+    }
+
+    /// Where `source_row` is shown (its group's header if the group is collapsed; a linear
+    /// search when sorted).
     pub fn viewRow(self: *const View, source_row: usize) ?usize {
-        if (self.order.items.len == 0) return if (source_row < self.len) source_row else null;
-        for (self.order.items, 0..) |r, i| if (r == source_row) return i;
-        return null;
+        if (source_row >= self.source_len) return null;
+        const pos: usize = if (self.order.items.len == 0) source_row else blk: {
+            for (self.order.items, 0..) |r, i| if (r == source_row) break :blk i;
+            return null;
+        };
+        if (self.group_field == null) return pos;
+        // The group holding position `pos`.
+        const items = self.groups.items;
+        var lo: usize = 0;
+        var hi: usize = items.len;
+        while (hi - lo > 1) {
+            const mid = (lo + hi) / 2;
+            if (items[mid].start <= pos) lo = mid else hi = mid;
+        }
+        const g = items[lo];
+        return if (g.expanded) g.view_row + 1 + (pos - g.start) else g.view_row;
     }
 
     /// The position of `field` among the sort keys.
@@ -62,17 +139,81 @@ pub const View = struct {
         return null;
     }
 
-    /// Re-reads the row count and re-sorts. On failure the view is left unsorted
-    /// (the keys are kept, so a later rebuild can try again).
+    /// Expands or collapses group `gi`.
+    pub fn setExpanded(self: *View, gpa: std.mem.Allocator, gi: usize, expanded: bool) void {
+        const g = &self.groups.items[gi];
+        if (g.expanded == expanded) return;
+        if (expanded) {
+            _ = self.collapsed.remove(g.key);
+        } else {
+            self.collapsed.put(gpa, g.key, {}) catch return;
+        }
+        g.expanded = expanded;
+        self.layoutGroups();
+    }
+
+    /// Expands or collapses every group.
+    pub fn setAllExpanded(self: *View, gpa: std.mem.Allocator, expanded: bool) void {
+        for (self.groups.items) |*g| {
+            if (expanded) {
+                _ = self.collapsed.remove(g.key);
+            } else {
+                self.collapsed.put(gpa, g.key, {}) catch continue;
+            }
+            g.expanded = expanded;
+        }
+        self.layoutGroups();
+    }
+
+    fn layoutGroups(self: *View) void {
+        var v: usize = 0;
+        for (self.groups.items) |*g| {
+            g.view_row = v;
+            v += 1 + (if (g.expanded) @as(usize, g.count) else 0);
+        }
+        self.len = v;
+    }
+
+    /// Groups by `field` (null: no groups). Forgets which groups were collapsed.
+    pub fn setGroupField(self: *View, gpa: std.mem.Allocator, field: ?usize) void {
+        if (self.group_field == field) return;
+        self.group_field = field;
+        self.collapsed.clearAndFree(gpa);
+    }
+
+    /// Re-reads the row count, re-sorts and regroups. On failure the view is left unsorted
+    /// and ungrouped (the settings are kept, so a later rebuild can try again).
     pub fn rebuild(self: *View, gpa: std.mem.Allocator, source: DataSource) !void {
         const n = source.rowCount();
+        self.source_len = n;
         self.len = n;
-        if (self.keys.items.len == 0 or n == 0) {
+        self.groups.clearRetainingCapacity();
+        errdefer {
+            self.order.clearAndFree(gpa);
+            self.groups.clearRetainingCapacity();
+            self.len = n;
+        }
+
+        // The effective keys: the group field first (in the direction of its own sort key,
+        // if it has one), then the sort keys.
+        var keys: [max_keys + 1]SortKey = undefined;
+        var nk: usize = 0;
+        if (self.group_field) |gf| {
+            const dir = if (self.keyIndex(gf)) |k| self.keys.items[k].direction else .ascending;
+            keys[0] = .{ .field = gf, .direction = dir };
+            nk = 1;
+        }
+        for (self.keys.items) |k| {
+            if (nk == keys.len) break;
+            if (self.group_field != null and k.field == self.group_field.?) continue;
+            keys[nk] = k;
+            nk += 1;
+        }
+        if (nk == 0 or n == 0) {
             self.order.clearAndFree(gpa);
             return;
         }
         if (n > std.math.maxInt(u32)) return error.TooManyRows;
-        errdefer self.order.clearAndFree(gpa);
         try self.order.resize(gpa, n);
         for (self.order.items, 0..) |*o, i| o.* = @intCast(i);
 
@@ -80,10 +221,9 @@ pub const View = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
-        var columns: [max_keys]Column = undefined;
-        const nk = @min(self.keys.items.len, max_keys);
+        var columns: [max_keys + 1]Column = undefined;
         var scratch: [DataSource.scratch_len]u8 = undefined;
-        for (self.keys.items[0..nk], 0..) |k, ki| {
+        for (keys[0..nk], 0..) |k, ki| {
             const vals = try arena.alloc(Val, n);
             var text: std.ArrayList(u8) = .empty;
             for (vals, 0..) |*v, row| {
@@ -110,6 +250,25 @@ pub const View = struct {
             columns[ki] = .{ .vals = vals, .text = text.items, .descending = k.direction == .descending };
         }
         std.sort.pdq(u32, self.order.items, Ctx{ .columns = columns[0..nk] }, Ctx.lessThan);
+
+        if (self.group_field == null) return;
+        // Runs of equal group values.
+        const gc = columns[0];
+        var start: usize = 0;
+        while (start < n) {
+            const first = gc.vals[self.order.items[start]];
+            var end = start + 1;
+            while (end < n and Ctx.compare(gc, first, gc.vals[self.order.items[end]]) == .eq) end += 1;
+            const key = groupKey(gc, first);
+            try self.groups.append(gpa, .{
+                .start = @intCast(start),
+                .count = @intCast(end - start),
+                .key = key,
+                .expanded = !self.collapsed.contains(key),
+            });
+            start = end;
+        }
+        self.layoutGroups();
     }
 
     /// Sorts by `field` alone (null: unsorted).
@@ -162,6 +321,19 @@ const Column = struct {
     descending: bool,
 };
 
+fn groupKey(c: Column, v: Val) u64 {
+    var h: std.hash.Wyhash = .init(v.rank);
+    switch (v.rank) {
+        0 => {},
+        3 => h.update(c.text[v.off..][0..v.len]),
+        else => {
+            const x: f64 = if (v.is_int) @floatFromInt(@as(i64, @bitCast(v.num))) else v.num;
+            h.update(std.mem.asBytes(&x));
+        },
+    }
+    return h.final();
+}
+
 const Ctx = struct {
     columns: []const Column,
 
@@ -209,7 +381,7 @@ const TestRows = struct {
 };
 
 fn expectOrder(v: *const View, want: []const u32) !void {
-    for (want, 0..) |w, i| try std.testing.expectEqual(@as(usize, w), v.sourceRow(i));
+    for (want, 0..) |w, i| try std.testing.expectEqual(@as(?usize, w), v.sourceRow(i));
 }
 
 test "sort by one and two keys" {
@@ -223,7 +395,7 @@ test "sort by one and two keys" {
     defer v.deinit(gpa);
 
     try v.rebuild(gpa, src);
-    try std.testing.expectEqual(@as(usize, 3), v.sourceRow(3));
+    try std.testing.expectEqual(@as(?usize, 3), v.sourceRow(3));
 
     try v.cycle(gpa, 0, false);
     try v.rebuild(gpa, src);
@@ -252,6 +424,58 @@ test "sort by one and two keys" {
     try std.testing.expectEqual(@as(usize, 1), v.keys.items.len);
 }
 
+test "group by a field, collapse, and keep collapsed groups across sorts" {
+    const gpa = std.testing.allocator;
+    var rows: TestRows = .{
+        .names = &.{ "carol", "Bob", "alice", "bob", "Alice", "dave" },
+        .ages = &.{ 30, 25, null, 30, 25, 30 },
+    };
+    const src: DataSource = .of(TestRows, &rows);
+    var v: View = .{};
+    defer v.deinit(gpa);
+
+    v.setGroupField(gpa, 1);
+    try v.rebuild(gpa, src);
+    // Groups: (none) [alice], 25 [Bob, Alice], 30 [carol, bob, dave].
+    try std.testing.expectEqual(@as(usize, 3), v.groups.items.len);
+    try std.testing.expectEqual(@as(usize, 9), v.len);
+    try std.testing.expectEqual(Entry{ .group = 0 }, v.entry(0));
+    try std.testing.expectEqual(Entry{ .row = 2 }, v.entry(1));
+    try std.testing.expectEqual(Entry{ .group = 1 }, v.entry(2));
+    try expectOrderAt(&v, 3, &.{ 1, 4 });
+    try std.testing.expectEqual(Entry{ .group = 2 }, v.entry(5));
+    try expectOrderAt(&v, 6, &.{ 0, 3, 5 });
+    try std.testing.expectEqual(@as(?usize, 7), v.viewRow(3));
+
+    // Collapse 25: its rows go, the rest move up.
+    v.setExpanded(gpa, 1, false);
+    try std.testing.expectEqual(@as(usize, 7), v.len);
+    try std.testing.expectEqual(Entry{ .group = 2 }, v.entry(3));
+    try std.testing.expectEqual(@as(?usize, 2), v.viewRow(4)); // shown by its header
+
+    // Sorting by name within groups keeps 25 collapsed.
+    try v.setSingle(gpa, .{ .field = 0 });
+    try v.rebuild(gpa, src);
+    try std.testing.expect(!v.groups.items[1].expanded);
+    try expectOrderAt(&v, 4, &.{ 3, 0, 5 }); // bob carol dave
+
+    // Descending on the group field reverses the groups.
+    try v.setSingle(gpa, .{ .field = 1, .direction = .descending });
+    try v.rebuild(gpa, src);
+    try std.testing.expectEqual(Entry{ .row = 0 }, v.entry(1));
+    try std.testing.expect(!v.groups.items[1].expanded); // 25 is still the middle one
+
+    v.setAllExpanded(gpa, true);
+    try std.testing.expectEqual(@as(usize, 9), v.len);
+    v.setGroupField(gpa, null);
+    try v.rebuild(gpa, src);
+    try std.testing.expectEqual(@as(usize, 6), v.len);
+}
+
+fn expectOrderAt(v: *const View, at: usize, want: []const u32) !void {
+    for (want, 0..) |w, i| try std.testing.expectEqual(@as(?usize, w), v.sourceRow(at + i));
+}
+
 test "sort a large view" {
     const gpa = std.testing.allocator;
     const Big = struct {
@@ -270,7 +494,7 @@ test "sort a large view" {
     var prev: i64 = -1;
     var scratch: [16]u8 = undefined;
     for (0..v.len) |i| {
-        const x = Big.cell(&big, v.sourceRow(i), 0, &scratch).int;
+        const x = Big.cell(&big, v.sourceRow(i).?, 0, &scratch).int;
         try std.testing.expect(x > prev);
         prev = x;
     }

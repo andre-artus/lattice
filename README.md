@@ -5,8 +5,8 @@ macOS and Linux backends can be added later. No dependencies.
 
 ## Status
 
-Milestones 1 to 5 of 7: the platform layer, the widget layer, text input and lists, the
-rest of the standard control set, and the first stage of the DataGrid.
+Milestones 1 to 6 of 7: the platform layer, the widget layer, text input and lists, the
+rest of the standard control set, and the DataGrid.
 
 - `platform/win32`: a window class, per-monitor-v2 DPI, a dark title bar that follows the OS
   setting, and the message loop. Drawing is Direct2D 1.1 on a DXGI flip-model swap chain,
@@ -77,8 +77,25 @@ rest of the standard control set, and the first stage of the DataGrid.
   - A current cell (arrows, Home/End, Page Up/Down, Ctrl+Home/End, Ctrl+arrows), Enter or
     double-click to activate; wheel and Shift+wheel scrolling.
 
-Next: DataGrid stage B: selection, editing, clipboard, frozen panes and grouping
-(milestone 6).
+- Milestone 6, `DataGrid` stage B:
+  - Selection: rectangles in view coordinates. Click, Shift+click, drag, Ctrl+click to add
+    a rectangle, Shift+arrows, Ctrl+A, Escape back to one cell.
+  - Clipboard: Ctrl+C copies the selection as tab-separated text (quoted where needed, as
+    spreadsheets do); Ctrl+V pastes a block from the top-left cell, or fills the whole
+    selection with a single value. Values that don't fit a cell are skipped.
+  - Editing, when the source has `setCell`: F2, Enter, a double click or typing opens a
+    text editor over the cell; Enter commits and moves down, Tab right, a click elsewhere
+    commits, Escape cancels; invalid numbers keep the editor open. Booleans draw as check
+    boxes (Space or a click toggles). Columns with `choices` pick from a drop-down list.
+  - Frozen panes: `frozen_rows` and `frozen_cols` stay put while the rest scrolls (four
+    panes, each clipped and offset on its own).
+  - Grouping: `setGroupBy(field)` makes collapsible groups under header rows (chevron
+    click, double-click, Enter/Space, Left/Right). Collapsed groups are remembered across
+    re-sorts; the group field leads the sort and follows its own sort direction.
+  - `ComboBox` gained `on_blur`.
+
+Next: hardening (milestone 7): device loss, high-DPI and multiple monitors, dark-mode
+switching at runtime, performance.
 
 ## Use
 
@@ -88,7 +105,7 @@ zig build run-hello     # milestone 1: raw window, canvas and text
 zig build run-widgets   # milestone 2: controls, layout, focus, themes
 zig build run-inputs    # milestone 3: text boxes, combo boxes, lists, scrolling
 zig build run-gallery   # milestone 4: every standard control, menus, dialogs
-zig build run-grid_million  # milestone 5: DataGrid over a million generated rows
+zig build run-grid_million  # milestones 5-6: DataGrid over a million rows, editable
 zig build -Dbackend=headless
 ```
 
@@ -112,6 +129,7 @@ src/platform/headless/       test backend
 src/core/                    widget.zig, ui.zig, event.zig, theme.zig, a11y.zig, ...
 src/controls/                label, button, checkbox, panel, stack, grid, textbox (+ text_edit),
                              scrollbar, scrollview, listbox, combobox, ...; tests*.zig
-src/controls/datagrid/       source.zig (DataSource, formatting), view.zig (sorting), grid.zig
+src/controls/datagrid/       source.zig (DataSource, formatting, parsing), view.zig (sorting,
+                             grouping), selection.zig, tsv.zig, grid.zig
 examples/hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig
 ```

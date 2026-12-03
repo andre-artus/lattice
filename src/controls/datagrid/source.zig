@@ -86,12 +86,16 @@ pub const DataSource = struct {
         /// The value at (`row`, `field`). Text may point into `scratch` (at least
         /// `scratch_len` bytes) or into the source's own memory.
         cell: *const fn (ctx: ?*anyopaque, row: usize, field: usize, scratch: []u8) CellValue,
+        /// Stores an edited or pasted value; return false to refuse it. Null: read-only.
+        /// Text values are borrowed for the call only.
+        set_cell: ?*const fn (ctx: ?*anyopaque, row: usize, field: usize, value: CellValue) bool = null,
     };
 
     pub const scratch_len = 256;
 
     /// A source over `ctx`, whose type has `fn rowCount(*T) usize` and
-    /// `fn cell(*T, row: usize, field: usize, scratch: []u8) CellValue`.
+    /// `fn cell(*T, row: usize, field: usize, scratch: []u8) CellValue`, and optionally
+    /// `fn setCell(*T, row: usize, field: usize, value: CellValue) bool` (editable cells).
     pub fn of(comptime T: type, ctx: *T) DataSource {
         const S = struct {
             fn countFn(p: ?*anyopaque) usize {
@@ -100,7 +104,14 @@ pub const DataSource = struct {
             fn cellFn(p: ?*anyopaque, row: usize, field: usize, scratch: []u8) CellValue {
                 return T.cell(@ptrCast(@alignCast(p.?)), row, field, scratch);
             }
-            const vt: VTable = .{ .row_count = countFn, .cell = cellFn };
+            fn setFn(p: ?*anyopaque, row: usize, field: usize, value: CellValue) bool {
+                return T.setCell(@ptrCast(@alignCast(p.?)), row, field, value);
+            }
+            const vt: VTable = .{
+                .row_count = countFn,
+                .cell = cellFn,
+                .set_cell = if (@hasDecl(T, "setCell")) setFn else null,
+            };
         };
         return .{ .ctx = ctx, .vtable = &S.vt };
     }
@@ -122,7 +133,56 @@ pub const DataSource = struct {
     pub fn cell(self: DataSource, row: usize, field: usize, scratch: []u8) CellValue {
         return self.vtable.cell(self.ctx, row, field, scratch);
     }
+
+    /// The source takes edits.
+    pub fn canSet(self: DataSource) bool {
+        return self.vtable.set_cell != null;
+    }
+
+    pub fn setCell(self: DataSource, row: usize, field: usize, value: CellValue) bool {
+        const f = self.vtable.set_cell orelse return false;
+        return f(self.ctx, row, field, value);
+    }
 };
+
+/// Reads typed or pasted text as the same kind of value as `like` (the cell's current
+/// value): numbers (thousands separators allowed), booleans (the format's texts, true/false,
+/// yes/no, 1/0, ✓), or text. Empty text is `.none` for numbers. Null: not a valid value.
+pub fn parseValue(text: []const u8, like: CellValue, f: Format, buf: []u8) ?CellValue {
+    const t = std.mem.trim(u8, text, &std.ascii.whitespace);
+    switch (like) {
+        .int, .float => {
+            if (t.len == 0) return .none;
+            // Drop thousands separators.
+            var n: usize = 0;
+            for (t) |ch| {
+                if (ch == ',') continue;
+                if (n == buf.len) return null;
+                buf[n] = ch;
+                n += 1;
+            }
+            const digits = buf[0..n];
+            if (like == .int) {
+                if (std.fmt.parseInt(i64, digits, 10)) |i| return .{ .int = i } else |_| {}
+                // "12.0" is still a whole number.
+                const x = std.fmt.parseFloat(f64, digits) catch return null;
+                if (x != @trunc(x) or @abs(x) > 9.0e18) return null;
+                return .{ .int = @intFromFloat(x) };
+            }
+            return .{ .float = std.fmt.parseFloat(f64, digits) catch return null };
+        },
+        .boolean => {
+            const yes = [_][]const u8{ "true", "yes", "1", "✓", "y", "x" };
+            const no = [_][]const u8{ "false", "no", "0", "", "n" };
+            if (f.true_text.len > 0 and std.ascii.eqlIgnoreCase(t, f.true_text)) return .{ .boolean = true };
+            if (std.ascii.eqlIgnoreCase(t, f.false_text)) return .{ .boolean = false };
+            for (yes) |y| if (std.ascii.eqlIgnoreCase(t, y)) return .{ .boolean = true };
+            for (no) |y| if (std.ascii.eqlIgnoreCase(t, y)) return .{ .boolean = false };
+            return null;
+        },
+        .none, .text => return .{ .text = text },
+    }
+}
 
 /// How a column turns values into text.
 pub const Format = struct {
@@ -202,6 +262,21 @@ test "format values" {
     try std.testing.expectEqualStrings("3", formatValue(.{ .float = 3.2 }, .{ .decimals = 0 }, &buf));
     try std.testing.expectEqualStrings("Yes", formatValue(.{ .boolean = true }, .{}, &buf));
     try std.testing.expectEqualStrings("", formatValue(.none, .{}, &buf));
+}
+
+test "parse values" {
+    var buf: [64]u8 = undefined;
+    const f: Format = .{};
+    try std.testing.expectEqual(@as(i64, 1234567), parseValue(" 1,234,567 ", .{ .int = 0 }, f, &buf).?.int);
+    try std.testing.expectEqual(@as(i64, 12), parseValue("12.0", .{ .int = 0 }, f, &buf).?.int);
+    try std.testing.expect(parseValue("12.5", .{ .int = 0 }, f, &buf) == null);
+    try std.testing.expect(parseValue("abc", .{ .float = 0 }, f, &buf) == null);
+    try std.testing.expectEqual(@as(f64, -3.25), parseValue("-3.25", .{ .float = 0 }, f, &buf).?.float);
+    try std.testing.expect(parseValue("", .{ .float = 1 }, f, &buf).? == .none);
+    try std.testing.expect(parseValue("Yes", .{ .boolean = false }, f, &buf).?.boolean);
+    try std.testing.expect(!parseValue("no", .{ .boolean = true }, f, &buf).?.boolean);
+    try std.testing.expect(parseValue("maybe", .{ .boolean = true }, f, &buf) == null);
+    try std.testing.expectEqualStrings("hi", parseValue("hi", .{ .text = "" }, f, &buf).?.text);
 }
 
 test "order values" {

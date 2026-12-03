@@ -1,11 +1,15 @@
-//! Milestone 5: the DataGrid over a million generated rows. Nothing is stored: every cell is
-//! computed from its row number when it scrolls into view.
+//! Milestones 5 and 6: the DataGrid over a million generated rows. Nothing is stored but
+//! your edits: every other cell is computed from its row number when it scrolls into view.
 //!
-//! Click a header to sort (again for descending, a third time to clear), Shift+click to
-//! add a column to the sort. Drag a header edge to resize it (double-click to fit), drag a
-//! header to move the column. Arrows, Page Up/Down, Home/End and Ctrl+Home/End move the
-//! current cell. Sorting reads the
-//! whole column, so build with -Doptimize=ReleaseFast for snappy sorts of 5 million rows.
+//! Columns: click a header to sort (Shift+click adds a column), drag an edge to resize
+//! (double-click to fit), drag a header to move it. Cells: click, Shift+click, Ctrl+click
+//! or drag to select; Ctrl+C / Ctrl+V copy and paste tab-separated text (spreadsheets
+//! understand it). F2, Enter, a double click or typing edits; Enter or Tab commits, Escape
+//! cancels. City picks from a list, Active is a check box (Space toggles). Group by a column
+//! and freeze the first columns from the toolbar.
+//!
+//! Sorting and grouping read the whole column, so build with -Doptimize=ReleaseFast for
+//! snappy work on 5 million rows.
 
 const std = @import("std");
 const lt = @import("lattice");
@@ -16,9 +20,23 @@ const cities = [_][]const u8{ "Amsterdam", "Bogotá", "Cape Town", "Dublin", "Ed
 
 const Field = enum(usize) { id, name, city, joined, orders, balance, active };
 
-/// A million rows, computed on demand.
+/// A million rows, computed on demand, with edits kept in a map on top.
 const People = struct {
+    gpa: std.mem.Allocator,
     count: usize = 1_000_000,
+    edits: std.AutoHashMapUnmanaged(u64, Stored) = .empty,
+
+    const Stored = union(enum) { none, text: []u8, int: i64, float: f64, boolean: bool };
+
+    fn deinit(self: *People) void {
+        var it = self.edits.valueIterator();
+        while (it.next()) |v| if (v.* == .text) self.gpa.free(v.text);
+        self.edits.deinit(self.gpa);
+    }
+
+    fn key(row: usize, field: usize) u64 {
+        return @as(u64, row) << 8 | field;
+    }
 
     fn mix(row: usize, salt: u64) u64 {
         var z: u64 = @as(u64, row) *% 0x9E3779B97F4A7C15 +% salt;
@@ -31,7 +49,14 @@ const People = struct {
         return self.count;
     }
 
-    pub fn cell(_: *People, row: usize, field: usize, scratch: []u8) lt.CellValue {
+    pub fn cell(self: *People, row: usize, field: usize, scratch: []u8) lt.CellValue {
+        if (self.edits.count() > 0) if (self.edits.get(key(row, field))) |v| return switch (v) {
+            .none => .none,
+            .text => |s| .{ .text = s },
+            .int => |i| .{ .int = i },
+            .float => |f| .{ .float = f },
+            .boolean => |b| .{ .boolean = b },
+        };
         const h = mix(row, field);
         return switch (@as(Field, @enumFromInt(field))) {
             .id => .{ .int = @intCast(row + 1) },
@@ -50,14 +75,48 @@ const People = struct {
             .active => .{ .boolean = h % 3 != 0 },
         };
     }
+
+    pub fn setCell(self: *People, row: usize, field: usize, value: lt.CellValue) bool {
+        const stored: Stored = switch (@as(Field, @enumFromInt(field))) {
+            .id => return false,
+            .name, .joined => switch (value) {
+                .text => |s| .{ .text = self.gpa.dupe(u8, s) catch return false },
+                .none => .none,
+                else => return false,
+            },
+            .city => blk: {
+                const s = if (value == .text) value.text else return false;
+                for (cities) |c| if (std.mem.eql(u8, c, s)) break :blk .{ .text = self.gpa.dupe(u8, s) catch return false };
+                return false;
+            },
+            .orders => switch (value) {
+                .int => |i| if (i < 0) return false else .{ .int = i },
+                .none => .none,
+                else => return false,
+            },
+            .balance => switch (value) {
+                .float => |f| .{ .float = f },
+                .none => .none,
+                else => return false,
+            },
+            .active => if (value == .boolean) .{ .boolean = value.boolean } else return false,
+        };
+        const gop = self.edits.getOrPut(self.gpa, key(row, field)) catch {
+            if (stored == .text) self.gpa.free(stored.text);
+            return false;
+        };
+        if (gop.found_existing and gop.value_ptr.* == .text) self.gpa.free(gop.value_ptr.text);
+        gop.value_ptr.* = stored;
+        return true;
+    }
 };
 
 const App = struct {
     ui: *lt.Ui = undefined,
     grid: *lt.DataGrid = undefined,
     status: *lt.Label = undefined,
-    people: People = .{},
-    status_buf: [256]u8 = undefined,
+    people: People,
+    status_buf: [320]u8 = undefined,
 
     fn setStatus(self: *App, comptime fmt: []const u8, args: anytype) void {
         const s = std.fmt.bufPrint(&self.status_buf, fmt, args) catch return;
@@ -76,27 +135,29 @@ const App = struct {
             }
             sort_text = w.buffered();
         }
+        var sel_buf: [64]u8 = undefined;
+        const sel_text: []const u8 = if (g.selection.bounds()) |b| (if (g.selection.isSingleCell()) "" else std.fmt.bufPrint(&sel_buf, " · {d} × {d} selected", .{ b.rows(), b.cols() }) catch "") else "";
+        const edits = self.people.edits.count();
         if (g.currentCell()) |c| {
             var cell_buf: [512]u8 = undefined;
-            self.setStatus("{d} rows, {s} · row {d}, {s}: {s}", .{
-                g.rowCount(),
-                sort_text,
-                c.row + 1,
-                g.columns.items[c.col].title,
-                g.cellText(c.row, c.col, &cell_buf),
-            });
+            if (g.groupAt(c.row)) |grp| {
+                self.setStatus("{d} rows, {s}{s} · group of {d} rows · {d} edits", .{ self.people.count, sort_text, sel_text, grp.count, edits });
+            } else {
+                self.setStatus("{d} rows, {s}{s} · {s}: {s} · {d} edits", .{
+                    self.people.count,
+                    sort_text,
+                    sel_text,
+                    g.columns.items[c.col].title,
+                    g.cellText(c.row, c.col, &cell_buf),
+                    edits,
+                });
+            }
         } else {
-            self.setStatus("{d} rows, {s}", .{ g.rowCount(), sort_text });
+            self.setStatus("{d} rows, {s} · {d} edits", .{ self.people.count, sort_text, edits });
         }
     }
 
-    fn onSort(self: *App, _: *lt.DataGrid) void {
-        self.describe();
-    }
-    fn onCurrent(self: *App, _: *lt.DataGrid) void {
-        self.describe();
-    }
-    fn onColumns(self: *App, _: *lt.DataGrid) void {
+    fn onGridChange(self: *App, _: *lt.DataGrid) void {
         self.describe();
     }
     fn onActivate(self: *App, g: *lt.DataGrid) void {
@@ -113,6 +174,18 @@ const App = struct {
         };
         self.grid.dataChanged();
         self.describe();
+    }
+    fn onGroup(self: *App, cb: *lt.ComboBox) void {
+        self.grid.setGroupBy(switch (cb.selectedIndex() orelse 0) {
+            0 => null,
+            1 => @intFromEnum(Field.city),
+            2 => @intFromEnum(Field.active),
+            else => @intFromEnum(Field.orders),
+        });
+        self.describe();
+    }
+    fn onFreeze(self: *App, cb: *lt.CheckBox) void {
+        self.grid.setFrozen(0, if (cb.state == .checked) 2 else 0);
     }
     fn onTheme(self: *App, cb: *lt.ComboBox) void {
         self.ui.setThemeMode(switch (cb.selectedIndex() orelse 0) {
@@ -133,20 +206,23 @@ const App = struct {
 
 fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     app.status = try lt.Label.create(gpa, .{ .text = "", .variant = .muted, .ellipsis = true, .layout = .{ .row = 3 } });
+    const changed: lt.Callback(*lt.DataGrid) = .of(App, app, App.onGridChange);
     app.grid = try lt.DataGrid.create(gpa, .{
         .source = .of(People, &app.people),
         .columns = &.{
-            .{ .title = "#", .field = @intFromEnum(Field.id), .width = 90, .format = .{ .grouping = true } },
+            .{ .title = "#", .field = @intFromEnum(Field.id), .width = 90, .format = .{ .grouping = true }, .editor = .none },
             .{ .title = "Name", .field = @intFromEnum(Field.name), .width = 180 },
-            .{ .title = "City", .field = @intFromEnum(Field.city), .width = 140 },
+            .{ .title = "City", .field = @intFromEnum(Field.city), .width = 140, .editor = .choice, .choices = &cities },
             .{ .title = "Joined", .field = @intFromEnum(Field.joined), .width = 110 },
             .{ .title = "Orders", .field = @intFromEnum(Field.orders), .width = 90 },
             .{ .title = "Balance", .field = @intFromEnum(Field.balance), .width = 130, .format = .{ .decimals = 2, .grouping = true } },
-            .{ .title = "Active", .field = @intFromEnum(Field.active), .width = 80, .format = .{ .true_text = "✓", .false_text = "" } },
+            .{ .title = "Active", .field = @intFromEnum(Field.active), .width = 80 },
         },
-        .on_sort = .of(App, app, App.onSort),
-        .on_current_change = .of(App, app, App.onCurrent),
-        .on_columns_changed = .of(App, app, App.onColumns),
+        .on_sort = changed,
+        .on_current_change = changed,
+        .on_selection_change = changed,
+        .on_columns_changed = changed,
+        .on_cells_changed = changed,
         .on_activate = .of(App, app, App.onActivate),
         .layout = .{ .row = 2 },
     });
@@ -155,21 +231,28 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
         .items = &.{ "1 000 rows", "100 000 rows", "1 000 000 rows", "5 000 000 rows" },
         .selected = 2,
         .on_change = .of(App, app, App.onRows),
-        .layout = .{ .width = 180 },
+        .layout = .{ .width = 170 },
+    });
+    const group = try lt.ComboBox.create(gpa, .{
+        .items = &.{ "No grouping", "Group by City", "Group by Active", "Group by Orders" },
+        .selected = 0,
+        .on_change = .of(App, app, App.onGroup),
+        .layout = .{ .width = 170 },
     });
     const theme = try lt.ComboBox.create(gpa, .{
         .items = &.{ "System theme", "Light", "Dark" },
         .selected = 0,
         .on_change = .of(App, app, App.onTheme),
-        .layout = .{ .width = 160 },
+        .layout = .{ .width = 150 },
     });
+    const freeze = try lt.CheckBox.create(gpa, .{ .text = "F&reeze # and Name", .on_change = .of(App, app, App.onFreeze), .layout = .{ .align_y = .center } });
     const clear = try lt.Button.create(gpa, .{ .text = "&Clear sort", .on_click = .of(App, app, App.onClearSort) });
     const fit = try lt.Button.create(gpa, .{ .text = "&Fit columns", .on_click = .of(App, app, App.onFit) });
     const bar = try lt.Stack.create(gpa, .{
         .axis = .horizontal,
         .spacing = 8,
         .layout = .{ .row = 1 },
-        .children = &.{ rows.widget(), theme.widget(), clear.widget(), fit.widget() },
+        .children = &.{ rows.widget(), group.widget(), theme.widget(), clear.widget(), fit.widget(), freeze.widget() },
     });
 
     const root = try lt.Grid.create(gpa, .{
@@ -195,17 +278,19 @@ pub fn main() !void {
     try platform.init(gpa, .{});
     defer platform.deinit();
 
-    var app: App = .{};
+    var app: App = .{ .people = .{ .gpa = gpa } };
+    defer app.people.deinit();
     app.ui = try lt.Ui.create(gpa, &platform, .{ .window = .{
         .title = "lattice · grid",
-        .width = 980,
-        .height = 680,
-        .min_width = 560,
+        .width = 1100,
+        .height = 700,
+        .min_width = 600,
         .min_height = 360,
     } });
     defer app.ui.destroy();
 
     app.ui.setRoot(try build(gpa, &app));
+    app.grid.setCurrent(.{ .row = 0, .col = 1 });
     app.describe();
     app.ui.setFocus(app.grid.widget());
     app.ui.show();

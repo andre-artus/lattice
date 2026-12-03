@@ -23,6 +23,7 @@ pub const ComboBox = struct {
     placeholder: []u8,
     max_rows: usize,
     on_change: core.Callback(*ComboBox),
+    on_blur: core.Callback(*ComboBox),
     list: *ListBox,
     popup: core.Popup = undefined,
     text_box: ?*TextBox = null,
@@ -42,6 +43,8 @@ pub const ComboBox = struct {
         max_rows: usize = 10,
         /// The selection changed (editable: or the text did).
         on_change: core.Callback(*ComboBox) = .none,
+        /// The (drop-down list) combo box lost keyboard focus.
+        on_blur: core.Callback(*ComboBox) = .none,
         enabled: bool = true,
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };
@@ -67,6 +70,7 @@ pub const ComboBox = struct {
             .placeholder = try gpa.dupe(u8, opts.placeholder),
             .max_rows = @max(1, opts.max_rows),
             .on_change = opts.on_change,
+            .on_blur = opts.on_blur,
             .list = undefined,
         };
         errdefer gpa.free(self.placeholder);
@@ -402,7 +406,10 @@ pub const ComboBox = struct {
                 }
                 ctx.handle();
             },
-            .focus_out => self.close(),
+            .focus_out => {
+                self.close();
+                self.on_blur.call(self);
+            },
             .wheel => {}, // don't let a scroll view under it move while hovering
             else => {},
         }
