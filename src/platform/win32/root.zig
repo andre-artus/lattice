@@ -170,15 +170,11 @@ pub const Platform = struct {
         return try out.toOwnedSlice(gpa);
     }
 
-    /// Puts `s` on the clipboard as text ("\n" becomes CRLF).
+    /// Puts `s` on the clipboard as text (line breaks become CRLF; see `toCrlf`).
     pub fn setClipboardText(self: *Platform, s: []const u8) !void {
-        var crlf: std.ArrayList(u8) = .empty;
-        defer crlf.deinit(self.gpa);
-        for (s) |c| {
-            if (c == '\n') try crlf.append(self.gpa, '\r');
-            try crlf.append(self.gpa, c);
-        }
-        const w = try base.wide(self.gpa, crlf.items, null);
+        const crlf = try toCrlf(self.gpa, s);
+        defer self.gpa.free(crlf);
+        const w = try base.wide(self.gpa, crlf, null);
         defer self.gpa.free(w);
         if (u.OpenClipboard(self.clipboardOwner()) == 0) return error.ClipboardBusy;
         defer _ = u.CloseClipboard();
@@ -431,4 +427,33 @@ test "repeated device losses switch to software rendering" {
     }
     try std.testing.expect(p.software);
     _ = try p.gpu();
+}
+
+/// Text for the Windows clipboard: every line break as CR LF. Bare LFs get a CR; CR LF
+/// pairs (TSV from the grid, text pasted in earlier) stay as they are, rather than turning
+/// into CR CR LF, which other programs read as an extra empty line.
+fn toCrlf(gpa: std.mem.Allocator, s: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    for (s, 0..) |c, i| {
+        if (c == '\n' and (i == 0 or s[i - 1] != '\r')) try out.append(gpa, '\r');
+        try out.append(gpa, c);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+test "clipboard text gets CR LF line breaks, never CR CR LF" {
+    const gpa = std.testing.allocator;
+    const cases = [_][2][]const u8{
+        .{ "a\nb\n", "a\r\nb\r\n" },
+        .{ "a\tb\r\nc\td\r\n", "a\tb\r\nc\td\r\n" }, // the grid's TSV
+        .{ "\nmixed\r\nends\n", "\r\nmixed\r\nends\r\n" },
+        .{ "lone\rcr", "lone\rcr" },
+        .{ "", "" },
+    };
+    for (cases) |c| {
+        const got = try toCrlf(gpa, c[0]);
+        defer gpa.free(got);
+        try std.testing.expectEqualStrings(c[1], got);
+    }
 }
