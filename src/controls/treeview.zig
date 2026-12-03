@@ -244,7 +244,7 @@ pub const TreeView = struct {
 
     fn setOffset(self: *TreeView, y: f32) void {
         const max = @max(0, self.extent() - self.viewRect().h);
-        const v = std.math.clamp(y, 0, max);
+        const v = std.math.clamp(if (self.base.ui) |ui| ui.snap(y) else y, 0, max);
         if (v == self.offset) return;
         self.offset = v;
         _ = self.vbar.setValue(v);

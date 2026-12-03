@@ -25,6 +25,10 @@ pub const Platform = struct {
     windows: std.ArrayList(*Window) = .empty,
     dark: bool = false,
     quit_requested: bool = false,
+    /// Mirrors the win32 field (no rendering to switch).
+    software: bool = false,
+    /// Counts `deviceLost` calls (there is no device to lose).
+    device_losses: u32 = 0,
     clipboard: ?std.ArrayList(u8) = null,
     /// Tests set what the next message box "clicks" and which files the next dialog "picks"
     /// (null: cancelled).
@@ -96,6 +100,11 @@ pub const Platform = struct {
     }
     pub fn quit(self: *Platform) void {
         self.quit_requested = true;
+    }
+    /// Pretends the GPU was reset: every window repaints.
+    pub fn deviceLost(self: *Platform) void {
+        self.device_losses += 1;
+        for (self.windows.items) |w| w.needs_paint = true;
     }
     pub fn isDarkMode(self: *const Platform) bool {
         return self.dark;

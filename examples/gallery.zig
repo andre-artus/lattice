@@ -57,6 +57,14 @@ const App = struct {
     fn onStatusBar(self: *App, item: *lt.MenuItem) void {
         self.status_bar.base.setVisible(item.checked);
     }
+    fn onGpuReset(self: *App, _: *lt.MenuItem) void {
+        // Drops every GPU resource, as a driver reset would; the next paint rebuilds them.
+        self.ui.platform.deviceLost();
+        self.setStatus("GPU resources dropped and rebuilt ({d} so far{s})", .{
+            self.ui.platform.device_losses,
+            if (self.ui.platform.software) ", now in software" else "",
+        });
+    }
     fn onAbout(self: *App, _: *lt.MenuItem) void {
         self.showAbout();
     }
@@ -238,6 +246,8 @@ fn buildMenus(gpa: std.mem.Allocator, app: *App) !*lt.MenuBar {
     _ = try theme.add(.{ .text = "&Light", .tag = 1, .on_click = .of(App, app, App.onTheme) });
     _ = try theme.add(.{ .text = "&Dark", .tag = 2, .on_click = .of(App, app, App.onTheme) });
     _ = try view.add(.{ .text = "&Status bar", .checkable = true, .checked = true, .on_click = .of(App, app, App.onStatusBar) });
+    try view.addSeparator();
+    _ = try view.add(.{ .text = "Simulate &GPU reset", .on_click = .of(App, app, App.onGpuReset) });
 
     const help = try bar.addMenu("&Help");
     _ = try help.add(.{ .text = "&About lattice", .shortcut = "F1", .on_click = .of(App, app, App.onAbout) });
@@ -390,7 +400,7 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     app.status = try lt.Label.create(gpa, .{ .text = "Ready. Press Alt or F10 for the menu, F1 for About.", .variant = .muted, .ellipsis = true });
     app.status_bar = try lt.StatusBar.create(gpa, .{ .children = &.{
         app.status.widget(),
-        (try lt.Label.create(gpa, .{ .text = "lattice milestone 4", .variant = .muted })).widget(),
+        (try lt.Label.create(gpa, .{ .text = "lattice milestone 7", .variant = .muted })).widget(),
     } });
     app.status_bar.base.layout.row = 3;
 

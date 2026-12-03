@@ -249,7 +249,38 @@ pub const View = struct {
             }
             columns[ki] = .{ .vals = vals, .text = text.items, .descending = k.direction == .descending };
         }
-        std.sort.pdq(u32, self.order.items, Ctx{ .columns = columns[0..nk] }, Ctx.lessThan);
+        // Columns with few distinct values (relative to the rows) get dense ranks, and as many
+        // leading ranked columns as fit are n_packed into one u64 per row. Then the sort runs
+        // over contiguous (prefix, row) pairs and only ties read the columns again.
+        var coded: [max_keys + 1]?Coded = @splat(null);
+        for (columns[0..nk], 0..) |c, ki| coded[ki] = try denseRanks(arena, c);
+        var n_packed: usize = 0;
+        var used: u32 = 0;
+        while (n_packed < nk) : (n_packed += 1) {
+            const cd = coded[n_packed] orelse break;
+            if (used + cd.width > 64) break;
+            used += cd.width;
+        }
+        const ctx: Ctx = .{ .columns = columns[0..nk], .coded = coded[0..nk], .skip = n_packed };
+        const entries = try arena.alloc(SortEntry, n);
+        for (entries, 0..) |*e, row| {
+            var p: u64 = 0;
+            if (n_packed == 0) {
+                p = prefixOf(columns[0], columns[0].vals[row]);
+            } else for (columns[0..n_packed], coded[0..n_packed]) |c, cd| {
+                const code = if (c.descending) cd.?.max - cd.?.codes[row] else cd.?.codes[row];
+                p = std.math.shl(u64, p, cd.?.width) | code;
+            }
+            e.* = .{ .prefix = p, .row = @intCast(row) };
+        }
+        if (n_packed == nk and used <= 32) {
+            // Every key is in the prefix: a stable radix sort over its bits (rows start in
+            // source order, so ties stay in row order, as `entryLess` would put them).
+            try radixSort(arena, entries, used);
+        } else {
+            std.sort.pdq(SortEntry, entries, ctx, Ctx.entryLess);
+        }
+        for (self.order.items, entries) |*o, e| o.* = e.row;
 
         if (self.group_field == null) return;
         // Runs of equal group values.
@@ -334,8 +365,144 @@ fn groupKey(c: Column, v: Val) u64 {
     return h.final();
 }
 
+const SortEntry = struct {
+    prefix: u64,
+    row: u32,
+};
+
+/// A key whose order agrees with `Ctx.compare` (and the column's direction) wherever two
+/// keys differ; equal keys may still compare unequal in full.
+fn prefixOf(c: Column, v: Val) u64 {
+    const rank: u64 = @as(u64, v.rank) << 62;
+    const body: u64 = switch (v.rank) {
+        0 => 0,
+        3 => blk: {
+            // The first 7 bytes, lower-cased (orderText compares case-insensitively first).
+            var k: u64 = 0;
+            const t = c.text[v.off..][0..v.len];
+            for (0..7) |i| k = (k << 8) | (if (i < t.len) std.ascii.toLower(t[i]) else 0);
+            break :blk k << 6;
+        },
+        else => blk: {
+            // Ints go through f64 too: rounding is monotonic, so order is never reversed.
+            var x = Ctx.asFloat(v);
+            if (x == 0) x = 0; // -0 == +0
+            const bits: u64 = if (std.math.isNan(x))
+                std.math.maxInt(u64)
+            else blk2: {
+                const u: u64 = @bitCast(x);
+                break :blk2 if (u >> 63 == 1) ~u else u | (1 << 63);
+            };
+            break :blk bits >> 2;
+        },
+    };
+    const p = rank | body;
+    return if (c.descending) ~p else p;
+}
+
+/// LSD radix sort by `prefix` (its low `bits` bits), 8 bits a pass; stable.
+fn radixSort(arena: std.mem.Allocator, entries: []SortEntry, bits: u32) !void {
+    if (bits == 0) return;
+    var src = entries;
+    var dst = try arena.alloc(SortEntry, entries.len);
+    var shift: u6 = 0;
+    while (shift < bits) : (shift += 8) {
+        var count: [257]usize = @splat(0);
+        for (src) |e| count[@as(usize, @as(u8, @truncate(e.prefix >> shift))) + 1] += 1;
+        for (1..257) |i| count[i] += count[i - 1];
+        for (src) |e| {
+            const d: u8 = @truncate(e.prefix >> shift);
+            dst[count[d]] = e;
+            count[d] += 1;
+        }
+        std.mem.swap([]SortEntry, &src, &dst);
+    }
+    if (src.ptr != entries.ptr) @memcpy(entries, src);
+}
+
+/// A column's values replaced by their dense rank (0 = smallest, equal values share one).
+const Coded = struct {
+    codes: []u32,
+    /// The largest rank.
+    max: u32,
+    /// Bits that hold `max`.
+    width: u32,
+};
+
+const ValKey = struct {
+    text: []const u8,
+    pub fn hash(self: ValKey, v: Val) u64 {
+        var h: std.hash.Wyhash = .init(v.rank);
+        switch (v.rank) {
+            0 => {},
+            3 => h.update(self.text[v.off..][0..v.len]),
+            else => {
+                var x = Ctx.asFloat(v);
+                if (x == 0) x = 0; // -0 == +0
+                h.update(std.mem.asBytes(&x));
+            },
+        }
+        return h.final();
+    }
+    pub fn eql(self: ValKey, a: Val, b: Val) bool {
+        return Ctx.compare(.{ .vals = &.{}, .text = self.text, .descending = false }, a, b) == .eq;
+    }
+};
+
+/// Dense ranks for `c`, or null when it has too many distinct values for ranking to pay:
+/// more than a quarter of the rows for text, a thirty-second for numbers (whose prefix
+/// already orders them well).
+fn denseRanks(arena: std.mem.Allocator, c: Column) !?Coded {
+    const n = c.vals.len;
+    const limit = @max(if (c.text.len > 0) n / 4 else n / 32, 64);
+    const key: ValKey = .{ .text = c.text };
+    var map: std.HashMapUnmanaged(Val, u32, ValKey, 80) = .empty;
+    const codes = try arena.alloc(u32, n);
+    for (c.vals, codes) |v, *code| {
+        const gop = try map.getOrPutContext(arena, v, key);
+        if (!gop.found_existing) {
+            if (map.count() > limit) return null;
+            gop.value_ptr.* = map.count() - 1;
+        }
+        code.* = gop.value_ptr.*;
+    }
+    // Sort the distinct values; id → rank.
+    const d = map.count();
+    const uniq = try arena.alloc(Val, d);
+    var it = map.iterator();
+    while (it.next()) |e| uniq[e.value_ptr.*] = e.key_ptr.*;
+    const by_value = try arena.alloc(u32, d);
+    for (by_value, 0..) |*b, i| b.* = @intCast(i);
+    const U = struct {
+        c: Column,
+        uniq: []const Val,
+        fn less(u: @This(), a: u32, b: u32) bool {
+            return Ctx.compare(u.c, u.uniq[a], u.uniq[b]) == .lt;
+        }
+    };
+    std.sort.pdq(u32, by_value, U{ .c = c, .uniq = uniq }, U.less);
+    const rank_of = try arena.alloc(u32, d);
+    for (by_value, 0..) |id, r| rank_of[id] = @intCast(r);
+    for (codes) |*code| code.* = rank_of[code.*];
+    const max: u32 = @intCast(d - 1);
+    return .{ .codes = codes, .max = max, .width = if (max == 0) 0 else 32 - @clz(max) };
+}
+
 const Ctx = struct {
     columns: []const Column,
+    coded: []const ?Coded = &.{},
+    /// Leading columns already decided by the prefix.
+    skip: usize = 0,
+
+    fn entryLess(ctx: Ctx, a: SortEntry, b: SortEntry) bool {
+        if (a.prefix != b.prefix) return a.prefix < b.prefix;
+        for (ctx.columns[ctx.skip..], ctx.coded[ctx.skip..]) |c, cd| {
+            var o = if (cd) |x| std.math.order(x.codes[a.row], x.codes[b.row]) else compare(c, c.vals[a.row], c.vals[b.row]);
+            if (c.descending) o = o.invert();
+            if (o != .eq) return o == .lt;
+        }
+        return a.row < b.row;
+    }
 
     fn lessThan(ctx: Ctx, a: u32, b: u32) bool {
         for (ctx.columns) |c| {
@@ -498,4 +665,72 @@ test "sort a large view" {
         try std.testing.expect(x > prev);
         prev = x;
     }
+}
+
+const MixedRows = struct {
+    vals: [3][]CellValue,
+    pub fn rowCount(self: *MixedRows) usize {
+        return self.vals[0].len;
+    }
+    pub fn cell(self: *MixedRows, row: usize, field: usize, _: []u8) CellValue {
+        return self.vals[field][row];
+    }
+};
+
+fn refCompare(a: CellValue, b: CellValue) std.math.Order {
+    if (a.rank() != b.rank()) return std.math.order(a.rank(), b.rank());
+    return switch (a) {
+        .none => .eq,
+        .boolean => std.math.order(@intFromBool(a.boolean), @intFromBool(b.boolean)),
+        .text => src_mod.orderText(a.text, b.text),
+        else => if (a == .int and b == .int) std.math.order(a.int, b.int) else src_mod.orderFloat(a.asFloat(), b.asFloat()),
+    };
+}
+
+test "fast sort paths agree with a plain comparison sort" {
+    const gpa = std.testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(77);
+    const r = prng.random();
+    const words = [_][]const u8{ "apple", "Apple", "APPLE", "banana", "Banana", "b", "", "applesauce", "applesaucy", "zebra", "Zeb" };
+    // Small and large tables, few and many distinct values, so every path runs: prefix
+    // only, ranked and packed, radix, and ties falling back to full comparisons.
+    for ([_]usize{ 40, 3000 }) |n| for ([_]u32{ 3, 50, 100000 }) |spread| {
+        var cols: [3][]CellValue = undefined;
+        for (&cols) |*c| c.* = try gpa.alloc(CellValue, n);
+        defer for (cols) |c| gpa.free(c);
+        for (0..n) |i| {
+            for (&cols, 0..) |c, f| c[i] = switch (r.uintLessThan(u8, if (f == 0) 8 else 4)) {
+                0 => .none,
+                1 => .{ .boolean = r.boolean() },
+                2, 3 => .{ .int = @as(i64, r.uintLessThan(u32, spread)) - @as(i64, spread / 2) },
+                4 => .{ .float = switch (r.uintLessThan(u8, 6)) {
+                    0 => -0.0,
+                    1 => std.math.nan(f64),
+                    else => @as(f64, @floatFromInt(r.uintLessThan(u32, spread))) / 4 - 3,
+                } },
+                else => .{ .text = words[r.uintLessThan(usize, @min(words.len, spread))] },
+            };
+        }
+        var rows: MixedRows = .{ .vals = cols };
+        const src: DataSource = .of(MixedRows, &rows);
+        for (0..12) |_| {
+            var v: View = .{};
+            defer v.deinit(gpa);
+            const nk = 1 + r.uintLessThan(usize, 3);
+            for (0..nk) |k| try v.keys.append(gpa, .{ .field = k, .direction = if (r.boolean()) .ascending else .descending });
+            try v.rebuild(gpa, src);
+            for (1..n) |i| {
+                const a = v.sourceRow(i - 1).?;
+                const b = v.sourceRow(i).?;
+                var o: std.math.Order = .eq;
+                for (v.keys.items) |k| {
+                    o = refCompare(cols[k.field][a], cols[k.field][b]);
+                    if (k.direction == .descending) o = o.invert();
+                    if (o != .eq) break;
+                }
+                if (o == .eq) o = std.math.order(a, b);
+                try std.testing.expect(o == .lt);
+            }
+        }
+    };
 }

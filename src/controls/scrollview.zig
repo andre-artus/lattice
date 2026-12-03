@@ -85,7 +85,10 @@ pub const ScrollView = struct {
     pub fn scrollTo(self: *ScrollView, p: gfx.Point) void {
         const max_x = @max(0, self.extent.w - self.viewport.w);
         const max_y = @max(0, self.extent.h - self.viewport.h);
-        const o: gfx.Point = .{ .x = std.math.clamp(p.x, 0, max_x), .y = std.math.clamp(p.y, 0, max_y) };
+        const ui = self.base.ui;
+        const sx = if (ui) |u| u.snap(p.x) else p.x;
+        const sy = if (ui) |u| u.snap(p.y) else p.y;
+        const o: gfx.Point = .{ .x = std.math.clamp(sx, 0, max_x), .y = std.math.clamp(sy, 0, max_y) };
         if (o.x == self.offset.x and o.y == self.offset.y) return;
         if (self.content) |c| {
             c.bounds.x += self.offset.x - o.x;

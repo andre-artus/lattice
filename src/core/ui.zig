@@ -124,6 +124,21 @@ pub const Ui = struct {
         return &self.platform.text;
     }
 
+    /// Rounds a DIP length to whole device pixels. Scroll offsets go through this, so
+    /// scrolled lines and text stay on the pixel grid at fractional scales (125%, 175%).
+    pub fn snap(self: *const Ui, v: f32) f32 {
+        const w = self.window orelse return v;
+        const s = w.scale();
+        return if (s > 0) @round(v * s) / s else v;
+    }
+
+    /// `snap` for f64 offsets (DataGrid rows).
+    pub fn snap64(self: *const Ui, v: f64) f64 {
+        const w = self.window orelse return v;
+        const s: f64 = w.scale();
+        return if (s > 0) @round(v * s) / s else v;
+    }
+
     pub fn invalidate(self: *Ui) void {
         if (self.window) |w| w.invalidate();
     }

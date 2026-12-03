@@ -94,8 +94,32 @@ rest of the standard control set, and the DataGrid.
     re-sorts; the group field leads the sort and follows its own sort direction.
   - `ComboBox` gained `on_blur`.
 
-Next: hardening (milestone 7): device loss, high-DPI and multiple monitors, dark-mode
-switching at runtime, performance.
+- Milestone 7, hardening:
+  - Device loss: a lost or removed GPU (or a failed target recreation) drops every D2D and
+    DXGI resource and rebuilds it at the next paint. After three losses the backend
+    switches to WARP (software) for good. The gallery's View menu has "Simulate GPU reset".
+  - High DPI: scroll offsets (grid, list, tree, scroll view) snap to whole device pixels
+    through `Ui.snap`, so text and grid lines stay crisp at 125% or 175%. The grid snaps
+    them again after a DPI change. Popups take the DPI of the monitor they open on.
+  - Dark mode: following the system setting at run time is covered by tests, as are
+    explicit modes overriding it.
+  - Performance: the `View` packs dense ranks of the sort keys into one u64 per row and
+    radix-sorts them. Where the keys don't fit, it compares a 64-bit prefix first and reads
+    the full values only on ties. Large sorts and groupings show the wait cursor.
+    `zig build bench` (ReleaseFast) times them:
+
+    | 1M rows                       | before | after  |
+    |-------------------------------|--------|--------|
+    | sort by int                   | 388 ms | 61 ms  |
+    | sort by text                  | 1.52 s | 241 ms |
+    | sort by bool, then int        | 761 ms | 101 ms |
+    | group by city (8 groups)      | 695 ms | 94 ms  |
+
+    A 1920×1080 grid frame costs about 0.1–1 ms of the grid's own work (headless canvas).
+  - Tests: a 3000-step randomized stress run over the grid (clicks, drags, keys, typing,
+    wheel, grouping, freezing, data, sort, size, scale and theme changes, checking
+    invariants), plus awkward sizes and a check of the fast sort paths against a plain
+    comparison sort.
 
 ## Use
 
@@ -106,6 +130,7 @@ zig build run-widgets   # milestone 2: controls, layout, focus, themes
 zig build run-inputs    # milestone 3: text boxes, combo boxes, lists, scrolling
 zig build run-gallery   # milestone 4: every standard control, menus, dialogs
 zig build run-grid_million  # milestones 5-6: DataGrid over a million rows, editable
+zig build bench         # milestone 7: grid sort, group and paint timings (ReleaseFast)
 zig build -Dbackend=headless
 ```
 
@@ -132,4 +157,5 @@ src/controls/                label, button, checkbox, panel, stack, grid, textbo
 src/controls/datagrid/       source.zig (DataSource, formatting, parsing), view.zig (sorting,
                              grouping), selection.zig, tsv.zig, grid.zig
 examples/hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig
+bench/bench.zig             timings for the grid's sort, group and paint (zig build bench)
 ```

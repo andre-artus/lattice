@@ -563,6 +563,12 @@ pub const DataGrid = struct {
     }
 
     fn rebuildView(self: *DataGrid) void {
+        // Sorting or grouping a few hundred thousand rows takes long enough to notice: show
+        // the wait cursor meanwhile (the call blocks the message loop, so no repaint between).
+        const slow = self.source.rowCount() > 200_000 and (self.view.keys.items.len > 0 or self.view.group_field != null);
+        const ui = self.base.ui;
+        if (slow) if (ui) |u| if (u.window) |w| w.setCursor(.wait);
+        defer if (slow) if (ui) |u| u.updateCursor();
         self.view.rebuild(self.base.gpa, self.source) catch {
             // Out of memory (or too many rows to sort): show the source's order.
             self.view.keys.clearRetainingCapacity();
@@ -651,7 +657,7 @@ pub const DataGrid = struct {
 
     pub fn setOffsetY(self: *DataGrid, y: f64) void {
         const max = @max(0, self.scrollExtentY() - self.scrollViewH());
-        const v = std.math.clamp(y, 0, max);
+        const v = std.math.clamp(if (self.base.ui) |ui| ui.snap64(y) else y, 0, max);
         if (v == self.offset_y) return;
         self.offset_y = v;
         _ = self.vbar.setValue(@floatCast(v));
@@ -661,7 +667,7 @@ pub const DataGrid = struct {
 
     pub fn setOffsetX(self: *DataGrid, x: f32) void {
         const max = @max(0, self.scrollExtentX() - self.scrollViewW());
-        const v = std.math.clamp(x, 0, max);
+        const v = std.math.clamp(if (self.base.ui) |ui| ui.snap(x) else x, 0, max);
         if (v == self.offset_x) return;
         self.offset_x = v;
         _ = self.hbar.setValue(v);
@@ -730,11 +736,11 @@ pub const DataGrid = struct {
         return self.colLeft(self.frozenCols());
     }
 
-    fn scrollExtentY(self: *const DataGrid) f64 {
+    pub fn scrollExtentY(self: *const DataGrid) f64 {
         return @as(f64, @floatFromInt(self.rowCount() - self.frozenRows())) * self.rowHeight();
     }
 
-    fn scrollViewH(self: *const DataGrid) f32 {
+    pub fn scrollViewH(self: *const DataGrid) f32 {
         return @max(0, self.body.h - self.frozenH());
     }
 
@@ -1304,8 +1310,9 @@ pub const DataGrid = struct {
         self.hbar.setRange(self.scrollExtentX(), self.scrollViewW());
         self.vbar.base.arrange(ui, .{ .x = self.body.right(), .y = self.body.y + fh, .w = sb, .h = @max(0, self.body.h - fh) });
         self.hbar.base.arrange(ui, .{ .x = self.body.x + fw, .y = self.body.bottom(), .w = @max(0, self.body.w - fw), .h = sb });
-        self.offset_y = std.math.clamp(self.offset_y, 0, @max(0, self.scrollExtentY() - self.scrollViewH()));
-        self.offset_x = std.math.clamp(self.offset_x, 0, @max(0, self.scrollExtentX() - self.scrollViewW()));
+        // Snap again: the scale may have changed since the offsets were set (WM_DPICHANGED).
+        self.offset_y = std.math.clamp(ui.snap64(self.offset_y), 0, @max(0, self.scrollExtentY() - self.scrollViewH()));
+        self.offset_x = std.math.clamp(ui.snap(self.offset_x), 0, @max(0, self.scrollExtentX() - self.scrollViewW()));
         _ = self.vbar.setValue(@floatCast(self.offset_y));
         _ = self.hbar.setValue(self.offset_x);
         if (self.reveal_pending) {

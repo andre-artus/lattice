@@ -46,6 +46,20 @@ pub fn build(b: *std.Build) void {
         b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
     }
 
+    // ------------------------------------------------------------ benchmarks
+    // Always ReleaseFast and headless: they time the library's own work, not the GPU.
+    const bench_lib = addLattice(b, "lattice-bench", target, .ReleaseFast, .headless, false);
+    const bench = b.addExecutable(.{
+        .name = "bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/bench.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "lattice", .module = bench_lib }},
+        }),
+    });
+    b.step("bench", "Time grid sorting, grouping and painting (ReleaseFast)").dependOn(&b.addRunArtifact(bench).step);
+
     // ------------------------------------------------------------ tests
     // The platform-free code runs against the headless backend; the win32 backend's own
     // tests (binding layouts, DirectWrite text) run when targeting Windows.

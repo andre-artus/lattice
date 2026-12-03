@@ -33,6 +33,8 @@ pub const Platform = struct {
     com: bool = false,
     /// Use WARP (software rendering) instead of the GPU.
     software: bool = false,
+    /// GPU resets so far; after `max_device_losses` the platform stays on WARP.
+    device_losses: u32 = 0,
 
     pub const class_name = base.L("lattice.window");
     /// Popups (menus, drop-downs) get a drop shadow.
@@ -353,8 +355,14 @@ pub const Platform = struct {
         return &self.devices.?;
     }
 
-    /// The GPU device was lost: drop every device resource; the next paint recreates them.
+    /// A driver that keeps resetting the device is not worth retrying.
+    pub const max_device_losses = 3;
+
+    /// The GPU device was lost (or a test says so): drop every device resource; the next
+    /// paint recreates them. After `max_device_losses` resets, render in software.
     pub fn deviceLost(self: *Platform) void {
+        self.device_losses += 1;
+        if (self.device_losses >= max_device_losses) self.software = true;
         for (self.windows.items) |w| w.releaseSurfaces(true);
         if (self.devices) |*d| d.release();
         self.devices = null;
@@ -411,5 +419,17 @@ test "GPU device can be lost and recreated" {
     _ = dev;
     p.deviceLost();
     try std.testing.expect(p.devices == null);
+    _ = try p.gpu();
+}
+
+test "repeated device losses switch to software rendering" {
+    var p: Platform = undefined;
+    try p.init(std.testing.allocator, .{});
+    defer p.deinit();
+    for (0..Platform.max_device_losses) |_| {
+        _ = p.gpu() catch {};
+        p.deviceLost();
+    }
+    try std.testing.expect(p.software);
     _ = try p.gpu();
 }
