@@ -48,13 +48,13 @@ pub fn build(b: *std.Build) void {
 
     // ------------------------------------------------------------ benchmarks
     // Always ReleaseFast and headless: they time the library's own work, not the GPU.
-    const bench_lib = addLattice(b, "lattice-bench", target, .ReleaseFast, .headless, false);
+    const bench_lib = addLattice(b, "lattice-bench", target, .fast, .headless, false);
     const bench = b.addExecutable(.{
         .name = "bench",
         .root_module = b.createModule(.{
             .root_source_file = b.path("bench/bench.zig"),
             .target = target,
-            .optimize = .ReleaseFast,
+            .optimize = .fast,
             .imports = &.{.{ .name = "lattice", .module = bench_lib }},
         }),
     });
@@ -66,6 +66,13 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     const headless = addLattice(b, "lattice-headless", target, optimize, .headless, false);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = headless })).step);
+    // The platform-free tests again, optimized with safety checks kept (ReleaseSafe): code
+    // that only goes wrong once optimized, such as overflow the debug build happens to
+    // avoid, still trips a check instead of corrupting memory silently.
+    if (optimize != .safe) {
+        const safe = addLattice(b, "lattice-headless-safe", target, .safe, .headless, false);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = safe, .name = "test-release-safe" })).step);
+    }
     if (target.result.os.tag == .windows) {
         const win = addLattice(b, "lattice-win32", target, optimize, .win32, false);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = win })).step);

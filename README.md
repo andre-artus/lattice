@@ -124,7 +124,7 @@ rest of the standard control set, and the DataGrid.
 ## Use
 
 ```
-zig build test          # headless + win32 tests
+zig build test          # headless (Debug and ReleaseSafe) + win32 tests
 zig build run-hello     # milestone 1: raw window, canvas and text
 zig build run-widgets   # milestone 2: controls, layout, focus, themes
 zig build run-inputs    # milestone 3: text boxes, combo boxes, lists, scrolling
