@@ -373,8 +373,8 @@ and `paste` if you want one.
 
 Numbers, dates and times have their own controls:
 
-- `NumberBox` (`value`, `min`, `max`, `step`, `decimals`) has spin buttons and
-  arrow-key stepping.
+- `NumberBox` (`value`, `min`, `max`, `step`, `decimals`) has spin buttons, and steps
+  with the arrow keys and, while focused, the mouse wheel.
 - `DatePicker` and `TimePicker` drop down a calendar or a time list. They read
   `date()` or `time()` and format values with the system locale.
 - `Calendar` is the calendar on its own.
@@ -644,17 +644,14 @@ that option to the dependency. `src/controls/tests.zig` has many more examples
 
 ## 18. Limits
 
-- **Windows only for now.** The headless backend runs anywhere, but macOS and Linux
-  backends are not written yet.
-- **No custom themes** (see [Themes](#14-themes)).
-- **No images or icons in controls yet.** Buttons, menus and lists show text.
-- **No drag and drop** between controls or from other apps (files), apart from the
-  grid's own column reordering.
-- **Single-threaded:** create and change widgets only on the thread that runs
-  `platform.run()`.
-- **Writing your own control** means implementing a `Widget.VTable` (measure, arrange,
-  paint, event, a11y). There is no guide for that yet. `src/controls/label.zig` is the
-  simplest control to copy from, and `progress.zig` the simplest one with a timer.
+What lattice does not do yet, with workarounds, is listed in
+[limitations.md](limitations.md). In short:
+
+- Windows is the only real backend.
+- There are no custom themes, images or icons.
+- There is no drag and drop, and TextBox has no built-in context menu.
+- All UI work happens on one thread.
+- There is no guide yet for writing your own controls.
 
 ## API reference
 

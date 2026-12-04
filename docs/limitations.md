@@ -1,0 +1,76 @@
+# Known limitations
+
+This page lists what lattice does not do yet. Each item says what is missing, how to work
+around it today, and where the work would go. The [usage guide](guide.md) links here
+instead of repeating the list.
+
+## Platforms
+
+**Windows only.** Windows 10 and later are the only real backend. The headless backend
+compiles and runs anywhere, but it is for tests and opens no windows. macOS (Cocoa and
+CoreText) and Linux (Wayland) backends are planned. A new backend implements the
+declarations that `src/platform/contract.zig` checks at compile time.
+
+**Accessibility is Windows only** for the same reason. The platform-free part (every
+widget's role, name, value, state and actions) is already in place, so a new backend only
+has to map it onto its own accessibility API (NSAccessibility, AT-SPI).
+
+## Appearance
+
+**No custom themes.** `ui.theme` is replaced with the light or dark preset whenever the
+theme mode or the system theme changes, so edits to it don't last. You can still:
+
+- pick `.light`, `.dark` or `.system` with `ui.setThemeMode`;
+- set per-control colors and styles (`Label.color`, `Label.style`, `Panel.background`,
+  `Panel.border`) and choose variants (`Button.variant`, `Label.variant`).
+
+Supporting custom themes means letting the app supply its own light and dark `Theme`
+values, which the Ui would then switch between.
+
+**No images or icons.** Buttons, menu items, list rows, tree nodes and tabs show text
+only, and there is no image control. `gfx` has no bitmap type yet. A bitmap type has to
+be designed for all the planned backends (D2D, CoreGraphics, a software or Vulkan
+renderer) before the controls can use it.
+
+## Input
+
+**No drag and drop.** You can't drag between controls, or drop files from other apps
+onto a window. The only dragging is inside controls: moving a splitter, resizing and
+reordering grid columns, selecting text. Dropping files would need an `IDropTarget` in
+the win32 backend and a new platform event.
+
+**TextBox has no built-in right-click menu.** Copy, cut, paste and undo work from the
+keyboard and from code. To get a menu, attach a `ContextMenu` whose items call the text
+box's `cut`, `copy`, `paste` and `selectAll`:
+
+```zig
+const cm = try lt.ContextMenu.create(gpa);
+_ = try cm.add(.{ .text = "Cu&t", .shortcut = "Ctrl+X", .on_click = .of(App, app, App.onCut) });
+_ = try cm.add(.{ .text = "&Copy", .shortcut = "Ctrl+C", .on_click = .of(App, app, App.onCopy) });
+_ = try cm.add(.{ .text = "&Paste", .shortcut = "Ctrl+V", .on_click = .of(App, app, App.onPaste) });
+cm.attach(text_box.widget()); // the app destroys cm after the text box
+```
+
+## Programming model
+
+**Single-threaded.** Create and change widgets only on the thread that runs
+`platform.run()`. There is no call yet for posting work to the UI thread from another
+thread. `ui.post` defers work on the UI thread itself and is not thread-safe.
+
+**No guide to writing your own controls.** A custom control embeds a `Widget` and
+implements a `core.VTable` (including destroy, measure, arrange, paint, event, describe
+and act). It works, and every built-in control is written this way, but the only
+documentation is the code. Good places to start:
+
+- `src/controls/label.zig`, the simplest control (measure, paint, access key, describe);
+- `src/controls/button.zig`, which adds input, focus and an accessibility action;
+- `src/controls/progress.zig`, which adds a timer.
+
+## Fixed
+
+These used to be limitations:
+
+- `ToggleSwitch` now copies its `on_text` and `off_text`. It used to keep a reference
+  to them, so they had to outlive the switch.
+- `NumberBox` and `Slider` now respond to the mouse wheel while they have keyboard
+  focus. When they don't have focus, the wheel still scrolls the page around them.

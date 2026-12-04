@@ -21,6 +21,8 @@ pub const NumberBox = struct {
     decimals: u8,
     on_change: core.Callback(*NumberBox),
     buf: [64]u8 = undefined,
+    /// Wheel movement not yet turned into a step (touchpads send fractions of a notch).
+    wheel_acc: f32 = 0,
 
     const spin_w: f32 = 26;
 
@@ -31,7 +33,8 @@ pub const NumberBox = struct {
         min: f64 = -std.math.inf(f64),
         /// The largest value allowed.
         max: f64 = std.math.inf(f64),
-        /// How much the spin buttons and Up/Down change the value (Page Up/Down: ten steps).
+        /// How much the spin buttons, Up/Down and the mouse wheel (while focused) change the
+        /// value; Page Up/Down take ten steps.
         step: f64 = 1,
         /// Digits after the decimal point when shown.
         decimals: u8 = 0,
@@ -177,6 +180,17 @@ pub const NumberBox = struct {
                 };
                 self.stepBy(n);
                 self.box.selectAll();
+                ctx.handle();
+            },
+            // Only while focused, so wheeling over the box in a ScrollView scrolls the page.
+            .wheel => |wh| if (self.box.base.flags.focused) {
+                self.wheel_acc += wh.delta.y;
+                const notches = @trunc(self.wheel_acc);
+                if (notches != 0) {
+                    self.wheel_acc -= notches;
+                    self.stepBy(notches);
+                    self.box.selectAll();
+                }
                 ctx.handle();
             },
             else => {},

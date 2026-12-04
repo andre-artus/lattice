@@ -570,3 +570,61 @@ test "message box and file dialogs go to the platform" {
     try expectEqual(2, files.len);
     try expectEqualStrings("C:/b.txt", files[1]);
 }
+
+test "toggle switch copies its on and off text" {
+    var f: Fixture = .{};
+    try f.init(300, 200);
+    defer f.deinit();
+    var on_buf = "Yes".*;
+    var off_buf = "No".*;
+    const sw = try controls.ToggleSwitch.create(gpa, .{ .on_text = &on_buf, .off_text = &off_buf });
+    f.ui.setRoot(sw.widget());
+    on_buf = "XXX".*;
+    off_buf = "XX".*;
+    try expectEqualStrings("Yes", sw.on_text);
+    try expectEqualStrings("No", sw.off_text);
+}
+
+test "mouse wheel steps a focused number box or slider; otherwise the page scrolls" {
+    var f: Fixture = .{};
+    try f.init(400, 200);
+    defer f.deinit();
+    const nb = try controls.NumberBox.create(gpa, .{ .value = 5, .min = 0, .max = 20, .step = 2 });
+    const sl = try controls.Slider.create(gpa, .{ .min = 0, .max = 10, .value = 3, .step = 1, .layout = .{ .width = 220 } });
+    const tall = try controls.Panel.create(gpa, .{ .layout = .{ .height = 1000 } });
+    const sv = try controls.ScrollView.create(gpa, .{ .content = (try controls.Stack.create(gpa, .{
+        .children = &.{ nb.widget(), sl.widget(), tall.widget() },
+    })).widget() });
+    f.ui.setRoot(sv.widget());
+    f.layout();
+
+    const wheel = struct {
+        fn at(fx: *Fixture, w: *Widget, dy: f32) void {
+            const b = w.absoluteBounds();
+            fx.window().inject(.{ .wheel = .{ .pos = .{ .x = b.x + 10, .y = b.y + b.h / 2 }, .delta = .{ .x = 0, .y = dy }, .mods = .{} } });
+        }
+    };
+
+    // Focused: one notch up is one step up; half notches add up.
+    f.ui.setFocus(nb.box.widget());
+    wheel.at(&f, nb.widget(), 1);
+    try expectEqual(@as(f64, 7), nb.value);
+    wheel.at(&f, nb.widget(), -0.5);
+    try expectEqual(@as(f64, 7), nb.value);
+    wheel.at(&f, nb.widget(), -0.5);
+    try expectEqual(@as(f64, 5), nb.value);
+    try expectEqual(@as(f32, 0), sv.offset.y);
+
+    f.ui.setFocus(sl.widget());
+    wheel.at(&f, sl.widget(), 2);
+    try expectEqual(@as(f64, 5), sl.value);
+    wheel.at(&f, sl.widget(), -10);
+    try expectEqual(@as(f64, 0), sl.value); // clamped
+    try expectEqual(@as(f32, 0), sv.offset.y);
+
+    // Not focused: the ScrollView scrolls and the value stays.
+    f.ui.setFocus(null);
+    wheel.at(&f, sl.widget(), -1);
+    try expectEqual(@as(f64, 0), sl.value);
+    try expect(sv.offset.y > 0);
+}

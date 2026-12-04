@@ -30,9 +30,9 @@ pub const ToggleSwitch = struct {
         text: []const u8 = "",
         /// The initial state.
         on: bool = false,
-        /// Shown beside the switch while it is on. Not copied: it must outlive the switch.
+        /// Shown beside the switch while it is on. Copied.
         on_text: []const u8 = "On",
-        /// Shown beside the switch while it is off. Not copied: it must outlive the switch.
+        /// Shown beside the switch while it is off. Copied.
         off_text: []const u8 = "Off",
         /// The user flipped the switch (click, Space or the access key).
         on_change: core.Callback(*ToggleSwitch) = .none,
@@ -54,12 +54,16 @@ pub const ToggleSwitch = struct {
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*ToggleSwitch {
         const self = try gpa.create(ToggleSwitch);
         errdefer gpa.destroy(self);
+        const on_text = try gpa.dupe(u8, opts.on_text);
+        errdefer gpa.free(on_text);
+        const off_text = try gpa.dupe(u8, opts.off_text);
+        errdefer gpa.free(off_text);
         self.* = .{
             .base = .init(&vtable, gpa, opts.layout),
             .caption = try .parse(gpa, opts.text),
             .on = opts.on,
-            .on_text = opts.on_text,
-            .off_text = opts.off_text,
+            .on_text = on_text,
+            .off_text = off_text,
             .on_change = opts.on_change,
         };
         self.base.flags.focusable = true;
@@ -112,6 +116,8 @@ pub const ToggleSwitch = struct {
         self.cache.drop();
         self.state_cache.drop();
         self.caption.deinit(w.gpa);
+        w.gpa.free(self.on_text);
+        w.gpa.free(self.off_text);
         w.gpa.destroy(self);
     }
 

@@ -16,6 +16,8 @@ pub const Slider = struct {
     step: f64,
     on_change: core.Callback(*Slider),
     dragging: bool = false,
+    /// Wheel movement not yet turned into a step (touchpads send fractions of a notch).
+    wheel_acc: f32 = 0,
 
     const thumb_d: f32 = 20;
     const track_h: f32 = 4;
@@ -29,7 +31,8 @@ pub const Slider = struct {
         value: f64 = 0,
         /// Values snap to multiples of `step` from `min`; 0 is continuous (keys move 1/100).
         step: f64 = 1,
-        /// The value changed (dragging, clicking the track, or the keyboard).
+        /// The value changed (dragging, clicking the track, the keyboard, or the wheel while
+        /// focused).
         on_change: core.Callback(*Slider) = .none,
         /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
@@ -184,6 +187,17 @@ pub const Slider = struct {
                     self.userSet(v);
                     ctx.handle();
                 }
+            },
+            // Only while focused, so wheeling over the slider in a ScrollView scrolls the page.
+            // Up (away from the user) increases the value, like the Up key.
+            .wheel => |wh| if (w.flags.focused) {
+                self.wheel_acc += wh.delta.y;
+                const notches = @trunc(self.wheel_acc);
+                if (notches != 0) {
+                    self.wheel_acc -= notches;
+                    self.userSet(self.value + notches * self.keyStep());
+                }
+                ctx.handle();
             },
             else => {},
         }
