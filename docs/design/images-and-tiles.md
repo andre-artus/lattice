@@ -3,7 +3,11 @@
 Status: agreed direction, 2026-12-04. Work is being built in the order given in
 [Order of work](#order-of-work); this document is updated as pieces land.
 
-Done so far: `FlowPanel` (`src/controls/flowpanel.zig`).
+Done so far:
+
+- `FlowPanel` (`src/controls/flowpanel.zig`).
+- All the qwire changes listed below (qwire commits `5044ede`..`a64cd9c`). Where the
+  result differs from the original plan, the list says so.
 
 ## Goals
 
@@ -166,28 +170,34 @@ and few paths, skip the draft. For those, rendering twice costs more than it sav
 
 ## qwire changes
 
-These are qwire's own changes, in its repository. Each is useful to any host, not only
-lattice.
+These are done, in qwire's own repository. Each is useful to any host, not only lattice.
 
-1. **Size probe:** `svg.probeSize(bytes) ?Probe { width, height, view_box }`. It reads
-   only up to the root `<svg>` start tag. mdview has its own version of this, which could
-   move into qwire.
-2. **Fit helper:** `draw.fitTransform(view_box_or_size, target_w, target_h, .contain |
-   .cover | .stretch) Matrix`, following SVG's `preserveAspectRatio` rules.
-3. **Quality:** a `quality: enum { normal, draft }` option to `Drawing.draw` and
-   `Renderer.render`. Draft skips filter effects (draws the filter's source instead),
-   simplifies masks to clips where it can, and turns off expensive sampling. It must
-   never fail where normal succeeds.
-4. **Cost estimate:** `Drawing.cost() Cost { paths, glyphs, filters, filter_area_px,
-   masks, images }`, computed during build. The loader uses it to decide whether a draft
-   stage is worth it, and render limits use it too.
-5. **Render limits:** a `RenderLimits { max_filter_area_px, max_blur_radius_px, deadline_ns }`
-   in render options. Past the limit, filters fall back to draft behaviour (and this is
-   reported in diagnostics). Past the deadline, rendering stops with
-   `error.DeadlineExceeded`. `Limits` already guards parse and build; this guards render.
-6. **Buffer reuse:** `Renderer.renderInto(drawing, out: []u8, stride, w, h, transform,
-   background, options)`. The renderer keeps its target and readback bitmaps for the
-   last size used, so a run of same-size thumbnails allocates nothing per thumbnail.
+1. **Size probe:** `svg.probeSize(bytes) ?Probe { width, height, view_box, default_size }`.
+   It reads only up to the root `<svg>` start tag, skipping the BOM, the XML declaration,
+   comments, processing instructions and a DOCTYPE. It returns null when unsure
+   (truncated, UTF-16, an entity in a size). A test checks it against
+   `Document.intrinsicSize`.
+2. **Fit helper:** `svg.fitTransform(src_w, src_h, dst, .contain | .cover | .stretch |
+   .center) Matrix`. A Drawing is already in viewport units with the viewBox applied, so
+   this maps `drawing.width` × `drawing.height` onto the target.
+3. **Quality:** `quality = .draft` in `DrawOptions` (for `Drawing.drawWith` and
+   `Renderer.renderInto`) and in `svg.RenderOptions`. Draft draws filtered content
+   without the filter and blend modes as normal. Masks are kept: they hide content, so
+   dropping them would show the wrong picture. Draft rendered all 537 filter, mask and
+   blend files of the resvg suite.
+4. **Cost estimate:** `Drawing.cost() Cost` counts paths, glyphs, images, filters (total
+   area, largest blur radius), masks and blends. It is computed on demand from the
+   top-level commands, which is cheap. `Cost.draftWorthwhile(scale)` holds the default
+   rule for whether a draft pass pays off.
+5. **Render limits:** `DrawLimits { max_filter_area_px, max_blur_radius_px, deadline_ns }`.
+   An over-limit filter is drawn as in draft and reported (kind `.limit`). Past the
+   deadline, drawing stops with `error.DeadlineExceeded`. The deadline is checked between
+   commands with QueryPerformanceCounter, so one costly command can overrun it.
+6. **Buffer reuse:** `Renderer.renderInto(drawing, out, stride, w, h, transform, .{
+   .background, .draw })` keeps its bitmaps while the size repeats. `render` wraps it.
+
+Normal-quality output is byte-identical before and after these changes, on the same 537
+files. The CLI has `--draft` for looking at draft renders.
 
 Later, if profiling shows a need: rendering many thumbnails into one atlas per
 `BeginDraw`, and sharing the DirectWrite factory with lattice (`Context.Options.dwrite`
@@ -195,9 +205,9 @@ already takes one, so lattice only has to expose its own).
 
 ## Order of work
 
-1. lattice core: `FlowPanel`, `gfx.Image` + `drawImage`, `postToUi`.
+1. lattice core: `FlowPanel` (done), `gfx.Image` + `drawImage`, `postToUi`.
 2. lattice core: `TileView`, tested with generated images in headless tests.
-3. qwire: size probe, fit helper, quality, cost, render limits, `renderInto`.
+3. qwire: size probe, fit helper, quality, cost, render limits, `renderInto` (done).
 4. lattice: native drawing hook; `lattice_svg` with `ThumbnailLoader` and `SvgView`; a
    gallery example that opens a folder of SVGs.
 
