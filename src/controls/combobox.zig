@@ -15,6 +15,7 @@ const TextBox = @import("textbox.zig").TextBox;
 const Widget = core.Widget;
 const Ui = core.Ui;
 
+/// A drop-down list, optionally editable. Create with `ComboBox.create`.
 pub const ComboBox = struct {
     base: Widget,
     items: listbox.StringList = .{},
@@ -37,10 +38,13 @@ pub const ComboBox = struct {
     setting_text: bool = false,
 
     pub const Options = struct {
+        /// The choices (copied).
         items: []const []const u8 = &.{},
+        /// The initially selected item; null shows the placeholder.
         selected: ?usize = null,
         /// A text field the user can type into; the list offers suggestions.
         editable: bool = false,
+        /// Muted text shown while nothing is selected (or, editable, nothing typed).
         placeholder: []const u8 = "",
         /// The most rows the open list shows before it scrolls.
         max_rows: usize = 10,
@@ -50,7 +54,9 @@ pub const ComboBox = struct {
         on_blur: core.Callback(*ComboBox) = .none,
         /// The list just opened (to move its highlight, say).
         on_opened: core.Callback(*ComboBox) = .none,
+        /// Disabled combo boxes are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
+        /// Combo boxes default to their natural width (start-aligned) rather than stretching.
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };
 
@@ -67,6 +73,8 @@ pub const ComboBox = struct {
 
     const chevron_w: f32 = 32;
 
+    /// Creates a combo box (items are copied). The caller owns it until it is added to a
+    /// container.
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*ComboBox {
         const self = try gpa.create(ComboBox);
         errdefer gpa.destroy(self);
@@ -126,14 +134,17 @@ pub const ComboBox = struct {
         return self;
     }
 
+    /// The combo box's tree node, for containers and the `Widget` methods.
     pub fn widget(self: *ComboBox) *Widget {
         return &self.base;
     }
 
+    /// The selected item's index, or null.
     pub fn selectedIndex(self: *const ComboBox) ?usize {
         return self.selected;
     }
 
+    /// The selected item's text, or null. Valid until `setItems`.
     pub fn selectedText(self: *ComboBox) ?[]const u8 {
         return if (self.selected) |i| self.items.get(i) else null;
     }
@@ -157,6 +168,8 @@ pub const ComboBox = struct {
         self.base.a11yChanged(.value);
     }
 
+    /// Replaces the choices (copied), closes the list and clears the selection (without
+    /// calling on_change).
     pub fn setItems(self: *ComboBox, items: []const []const u8) !void {
         self.close();
         self.items.clear(self.base.gpa);
@@ -166,6 +179,7 @@ pub const ComboBox = struct {
         self.base.invalidateLayout();
     }
 
+    /// Whether the list is showing.
     pub fn isOpen(self: *const ComboBox) bool {
         return self.popup.isOpen();
     }
@@ -197,6 +211,7 @@ pub const ComboBox = struct {
         self.base.a11yChanged(.expand);
     }
 
+    /// Opens the list if it is closed, closes it if it is open.
     pub fn toggle(self: *ComboBox) void {
         if (self.popup.isOpen()) self.close() else self.open();
     }

@@ -36,6 +36,7 @@ pub const TimePicker = struct {
     buf: [32]u8 = undefined,
 
     pub const Options = struct {
+        /// The initial time (null: empty, showing the placeholder).
         value: ?Time = null,
         /// Minutes between the times on the list (1–720).
         step: u16 = 30,
@@ -45,6 +46,7 @@ pub const TimePicker = struct {
         placeholder: ?[]const u8 = null,
         /// The time changed (picked, stepped, or typed and confirmed).
         on_change: core.Callback(*TimePicker) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };

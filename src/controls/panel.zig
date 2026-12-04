@@ -21,12 +21,19 @@ pub const Panel = struct {
     };
 
     pub const Options = struct {
+        /// `plain` draws nothing unless `background`/`border` are given; `card` uses the
+        /// theme's card surface.
         variant: Variant = .plain,
+        /// Fill colour (overrides the variant's).
         background: ?gfx.Color = null,
+        /// Border colour (overrides the variant's).
         border: ?gfx.Color = null,
+        /// Corner radius in DIPs (overrides the variant's).
         radius: ?f32 = null,
+        /// Clip children's painting to the panel's bounds.
         clip: bool = false,
         layout: core.Layout = .{},
+        /// Owned; they overlap (put a Stack or Grid inside to arrange several).
         children: []const *Widget = &.{},
     };
 

@@ -69,9 +69,13 @@ pub const TreeView = struct {
     const inset_x: f32 = 4;
 
     pub const Options = struct {
+        /// The selected node changed; read `selected`.
         on_select: core.Callback(*TreeView) = .none,
+        /// Enter or a double click on a node.
         on_activate: core.Callback(*TreeView) = .none,
+        /// A node is about to show its children; fill a `lazy` node here.
         on_expand: core.Callback(*TreeView) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{},
     };

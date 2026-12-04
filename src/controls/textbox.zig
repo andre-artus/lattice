@@ -15,6 +15,7 @@ const ScrollBar = @import("scrollbar.zig").ScrollBar;
 const Widget = core.Widget;
 const Ui = core.Ui;
 
+/// A text field. Create with `TextBox.create`; read it with `text()`.
 pub const TextBox = struct {
     base: Widget,
     edit: TextEdit,
@@ -55,17 +56,22 @@ pub const TextBox = struct {
     const Drag = enum { none, chars, words };
 
     pub const Options = struct {
+        /// Initial text (copied).
         text: []const u8 = "",
         /// Shown in muted text while the field is empty.
         placeholder: []const u8 = "",
+        /// Several lines: Enter inserts a line break, and the field scrolls vertically.
         multiline: bool = false,
         /// Multi-line only: wrap long lines (otherwise scroll sideways).
         wrap: bool = true,
         /// Multi-line only: height in lines when sized to content.
         rows: usize = 4,
+        /// The text can be selected and copied but not changed.
         read_only: bool = false,
         /// In code points.
         max_length: ?usize = null,
+        /// The user changed the text: typing, deleting, cut, paste, undo or redo.
+        /// Not called by `setText`.
         on_change: core.Callback(*TextBox) = .none,
         /// Enter in a single-line field.
         on_submit: core.Callback(*TextBox) = .none,
@@ -73,6 +79,7 @@ pub const TextBox = struct {
         on_blur: core.Callback(*TextBox) = .none,
         /// Single-line only: a password field (see `password`).
         password: bool = false,
+        /// Disabled fields are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{},
     };
@@ -90,6 +97,8 @@ pub const TextBox = struct {
     const pad_x: f32 = 11;
     const pad_y: f32 = 6;
 
+    /// Creates a text field (strings are copied). The caller owns it until it is added to a
+    /// container.
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*TextBox {
         const self = try gpa.create(TextBox);
         errdefer gpa.destroy(self);
@@ -125,10 +134,12 @@ pub const TextBox = struct {
         return self;
     }
 
+    /// The field's tree node, for containers and the `Widget` methods.
     pub fn widget(self: *TextBox) *Widget {
         return &self.base;
     }
 
+    /// The current text (UTF-8). The slice is valid until the next edit or `setText`.
     pub fn text(self: *const TextBox) []const u8 {
         return self.edit.text();
     }
@@ -141,6 +152,7 @@ pub const TextBox = struct {
         self.changed(false);
     }
 
+    /// Replaces the placeholder text (copied).
     pub fn setPlaceholder(self: *TextBox, s: []const u8) !void {
         const owned = try self.base.gpa.dupe(u8, s);
         self.base.gpa.free(self.placeholder);
@@ -149,6 +161,7 @@ pub const TextBox = struct {
         self.base.invalidate();
     }
 
+    /// Makes the field read-only (selectable, not editable) or editable again.
     pub fn setReadOnly(self: *TextBox, ro: bool) void {
         self.read_only = ro;
         self.base.flags.text_input = !ro and !self.password;
@@ -156,6 +169,7 @@ pub const TextBox = struct {
         self.base.invalidate();
     }
 
+    /// Selects all the text, with the caret at the end.
     pub fn selectAll(self: *TextBox) void {
         self.edit.selectAll();
         self.moved();
@@ -169,12 +183,15 @@ pub const TextBox = struct {
 
     // ------------------------------------------------------------ editing actions
 
+    /// Copies the selection to the clipboard (does nothing in a password field).
     pub fn copy(self: *TextBox) void {
         if (self.password or !self.edit.hasSelection()) return;
         const ui = self.base.ui orelse return;
         ui.platform.setClipboardText(self.edit.selectedText()) catch {};
     }
 
+    /// Copies the selection to the clipboard and deletes it; calls on_change. Does nothing
+    /// when read-only or in a password field.
     pub fn cut(self: *TextBox) void {
         if (self.password or self.read_only or !self.edit.hasSelection()) return;
         self.copy();
@@ -182,6 +199,8 @@ pub const TextBox = struct {
         if (did) self.changed(true);
     }
 
+    /// Replaces the selection with the clipboard text; calls on_change. A single-line field
+    /// keeps only the first line.
     pub fn paste(self: *TextBox) void {
         if (self.read_only) return;
         const ui = self.base.ui orelse return;
@@ -191,11 +210,13 @@ pub const TextBox = struct {
         if (did) self.changed(true);
     }
 
+    /// Undoes the last edit (Ctrl+Z); calls on_change if something changed.
     pub fn undo(self: *TextBox) void {
         if (self.read_only) return;
         if (self.edit.undo() catch false) self.changed(true);
     }
 
+    /// Redoes the last undone edit (Ctrl+Y); calls on_change if something changed.
     pub fn redo(self: *TextBox) void {
         if (self.read_only) return;
         if (self.edit.redo() catch false) self.changed(true);

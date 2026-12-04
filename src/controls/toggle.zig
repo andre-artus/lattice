@@ -28,10 +28,15 @@ pub const ToggleSwitch = struct {
     pub const Options = struct {
         /// The header above the switch; "&" marks the access key.
         text: []const u8 = "",
+        /// The initial state.
         on: bool = false,
+        /// Shown beside the switch while it is on. Not copied: it must outlive the switch.
         on_text: []const u8 = "On",
+        /// Shown beside the switch while it is off. Not copied: it must outlive the switch.
         off_text: []const u8 = "Off",
+        /// The user flipped the switch (click, Space or the access key).
         on_change: core.Callback(*ToggleSwitch) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };

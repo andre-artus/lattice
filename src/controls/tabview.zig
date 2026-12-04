@@ -36,8 +36,11 @@ pub const TabView = struct {
     const page_gap: f32 = 8;
 
     pub const Options = struct {
+        /// The tabs and their content (titles copied, content owned).
         pages: []const Page = &.{},
+        /// The page shown first.
         selected: usize = 0,
+        /// The user switched pages; read `selected`.
         on_change: core.Callback(*TabView) = .none,
         layout: core.Layout = .{},
     };

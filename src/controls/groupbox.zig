@@ -17,6 +17,7 @@ pub const GroupBox = struct {
     pub const Options = struct {
         /// "&" marks the access key (it focuses the first control inside).
         text: []const u8 = "",
+        /// The widget inside the frame (owned).
         content: ?*Widget = null,
         layout: core.Layout = .{},
     };

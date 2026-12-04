@@ -24,9 +24,13 @@ pub const RadioButton = struct {
     pub const Options = struct {
         /// "&" marks the access key.
         text: []const u8 = "",
+        /// Initially checked (checking one unchecks the others in its group).
         checked: bool = false,
+        /// Radio buttons with the same number under the same parent form a group.
         group: u32 = 0,
+        /// Runs on the button that became checked.
         on_change: core.Callback(*RadioButton) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };

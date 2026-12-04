@@ -25,9 +25,13 @@ pub const CheckBox = struct {
     pub const Options = struct {
         /// "&" marks the access key.
         text: []const u8 = "",
+        /// The initial state.
         state: CheckState = .unchecked,
+        /// Clicking cycles through `indeterminate` too (otherwise only checked and unchecked).
         three_state: bool = false,
+        /// The user changed the state (click, Space or the access key).
         on_change: core.Callback(*CheckBox) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };

@@ -32,11 +32,16 @@ pub const Grid = struct {
     row_sizes: []f32,
 
     pub const Options = struct {
+        /// Column tracks, left to right: `.fixed(px)`, `.auto`, `.star(weight)` or `.fill`.
         columns: []const Track = &.{.fill},
+        /// Row tracks, top to bottom; same kinds as `columns`.
         rows: []const Track = &.{.fill},
+        /// Gap between columns, in DIPs.
         column_spacing: f32 = 0,
+        /// Gap between rows, in DIPs.
         row_spacing: f32 = 0,
         layout: core.Layout = .{},
+        /// Owned. Each child's `layout.row`/`col` (and `row_span`/`col_span`) place it.
         children: []const *Widget = &.{},
     };
 

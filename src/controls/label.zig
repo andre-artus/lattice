@@ -6,6 +6,7 @@ const core = @import("../core/root.zig");
 const Widget = core.Widget;
 const Ui = core.Ui;
 
+/// Static text. Create with `Label.create`; add `widget()` to a container.
 pub const Label = struct {
     base: Widget,
     caption: core.AccessText,
@@ -18,18 +19,24 @@ pub const Label = struct {
     target: ?*Widget,
     cache: core.TextCache = .{},
 
+    /// The theme text style to use: `body` (default), `body_strong`, `caption` (small),
+    /// `subtitle`, `title`, or `muted` (body text in the secondary colour).
     pub const Variant = enum { body, body_strong, caption, subtitle, title, muted };
 
     pub const Options = struct {
         /// "&" marks the access key.
         text: []const u8 = "",
+        /// Which theme text style to draw with.
         variant: Variant = .body,
         /// Overrides the variant's text style (the family string must outlive the label).
         style: ?gfx.TextStyle = null,
         /// Overrides the theme colour.
         color: ?gfx.Color = null,
+        /// Wrap onto several lines at the width the layout gives (otherwise one line).
         wrap: bool = false,
+        /// Horizontal alignment of the text within the label's bounds.
         align_x: gfx.TextAlign = .leading,
+        /// Single line too long for its width: end it with "…" instead of clipping.
         ellipsis: bool = false,
         /// Focused when the label's access key is pressed.
         target: ?*Widget = null,
@@ -44,6 +51,7 @@ pub const Label = struct {
         .describe = describe,
     };
 
+    /// Creates a label (its text is copied). The caller owns it until it is added to a container.
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*Label {
         const self = try gpa.create(Label);
         errdefer gpa.destroy(self);
@@ -63,14 +71,17 @@ pub const Label = struct {
         return self;
     }
 
+    /// The label's tree node, for containers and the `Widget` methods.
     pub fn widget(self: *Label) *Widget {
         return &self.base;
     }
 
+    /// The displayed text, without the "&" access-key markers.
     pub fn text(self: *const Label) []const u8 {
         return self.caption.text;
     }
 
+    /// Replaces the text (copied; "&" marks the access key) and re-lays out.
     pub fn setText(self: *Label, s: []const u8) !void {
         try self.caption.set(self.base.gpa, s);
         self.base.access_key = if (self.target != null) self.caption.key else 0;
@@ -78,6 +89,7 @@ pub const Label = struct {
         self.base.invalidateLayout();
     }
 
+    /// Overrides the text colour; null returns to the theme's.
     pub fn setColor(self: *Label, c: ?gfx.Color) void {
         self.color = c;
         self.base.invalidate();

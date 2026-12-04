@@ -29,11 +29,17 @@ pub const Splitter = struct {
     pub const Options = struct {
         /// `.horizontal`: side by side; `.vertical`: one above the other.
         axis: Axis = .horizontal,
+        /// The left (or top) pane (owned).
         first: *Widget,
+        /// The right (or bottom) pane (owned).
         second: *Widget,
+        /// The first pane's size in DIPs, kept as the splitter resizes (when `ratio` is null).
         position: f32 = 240,
+        /// The first pane's share of the space (0..1), kept as the splitter resizes.
         ratio: ?f32 = null,
+        /// The smallest the first pane can be dragged to, in DIPs.
         min_first: f32 = 48,
+        /// The smallest the second pane can be dragged to, in DIPs.
         min_second: f32 = 48,
         /// The user moved the divider.
         on_change: core.Callback(*Splitter) = .none,

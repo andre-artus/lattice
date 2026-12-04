@@ -47,17 +47,22 @@ pub const Dialog = struct {
     pub const cancel = 2;
 
     pub const Options = struct {
+        /// The window title.
         title: []const u8 = "",
         /// The dialog's body (owned).
         content: *Widget,
+        /// Up to `max_buttons`, right-aligned in order. Each has the `result` it sets.
         buttons: []const DialogButton = &.{
             .{ .text = "OK", .result = ok, .default = true },
             .{ .text = "Cancel", .result = cancel, .cancel = true },
         },
         /// Client width; the height fits the content.
         width: f32 = 440,
+        /// Let the user resize the dialog.
         resizable: bool = false,
+        /// The dialog closed; read `result` and `content()`. The dialog is freed after this.
         on_result: core.Callback(*Dialog) = .none,
+        /// For the application.
         tag: usize = 0,
     };
 

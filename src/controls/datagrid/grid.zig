@@ -143,25 +143,37 @@ pub const DataGrid = struct {
     on_cells_changed: core.Callback(*DataGrid),
 
     pub const Options = struct {
+        /// Where the rows come from; see `DataSource.of`. The grid stores no data.
         source: DataSource = .empty,
         /// Copied.
         columns: []const Column = &.{},
         /// Overrides the theme's list row height.
         row_height: ?f32 = null,
+        /// Height of the column header row, in DIPs.
         header_height: f32 = 32,
+        /// Draw lines between cells.
         gridlines: bool = true,
+        /// Rows at the top that stay put while scrolling vertically.
         frozen_rows: usize = 0,
+        /// Columns at the left that stay put while scrolling sideways.
         frozen_cols: usize = 0,
         /// Shift and Ctrl select several cells.
         multi_select: bool = true,
         /// No editing even if the source takes it.
         read_only: bool = false,
+        /// The sort changed (header click or `sortBy`/`setSort`).
         on_sort: core.Callback(*DataGrid) = .none,
+        /// The current (keyboard) cell moved.
         on_current_change: core.Callback(*DataGrid) = .none,
+        /// The selected cells changed.
         on_selection_change: core.Callback(*DataGrid) = .none,
+        /// A column was resized or moved by the user.
         on_columns_changed: core.Callback(*DataGrid) = .none,
+        /// Enter or a double click on a cell that isn't editable.
         on_activate: core.Callback(*DataGrid) = .none,
+        /// Cells were edited, toggled or pasted (the source has the new values).
         on_cells_changed: core.Callback(*DataGrid) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{},
     };

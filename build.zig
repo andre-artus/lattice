@@ -12,7 +12,7 @@ const std = @import("std");
 
 pub const Backend = enum { auto, win32, headless };
 
-const examples = [_][]const u8{ "hello", "widgets", "inputs", "gallery", "grid_million" };
+const examples = [_][]const u8{ "hello", "counter", "widgets", "inputs", "gallery", "grid_million" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{
@@ -45,6 +45,17 @@ pub fn build(b: *std.Build) void {
         run.addPassthruArgs();
         b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
     }
+
+    // ------------------------------------------------------------ API reference
+    // `zig build docs` writes the generated reference to zig-out/docs (open index.html
+    // through a local web server, e.g. `python -m http.server -d zig-out/docs`).
+    const docs_obj = b.addObject(.{ .name = "lattice", .root_module = lattice });
+    const install_docs = b.addInstallDirectory(.{
+        .source_dir = docs_obj.getEmittedDocs(),
+        .install_dir = .prefix,
+        .install_subdir = "docs",
+    });
+    b.step("docs", "Generate the API reference into zig-out/docs").dependOn(&install_docs.step);
 
     // ------------------------------------------------------------ benchmarks
     // Always ReleaseFast and headless: they time the library's own work, not the GPU.

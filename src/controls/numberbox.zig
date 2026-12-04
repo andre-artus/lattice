@@ -25,12 +25,19 @@ pub const NumberBox = struct {
     const spin_w: f32 = 26;
 
     pub const Options = struct {
+        /// The initial value (clamped to `min`..`max`).
         value: f64 = 0,
+        /// The smallest value allowed.
         min: f64 = -std.math.inf(f64),
+        /// The largest value allowed.
         max: f64 = std.math.inf(f64),
+        /// How much the spin buttons and Up/Down change the value (Page Up/Down: ten steps).
         step: f64 = 1,
+        /// Digits after the decimal point when shown.
         decimals: u8 = 0,
+        /// The value changed (typed and confirmed, spun or stepped).
         on_change: core.Callback(*NumberBox) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{},
     };

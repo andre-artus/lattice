@@ -52,6 +52,7 @@ pub const ToolBar = struct {
     const spacing: f32 = 2;
 
     pub const Options = struct {
+        /// The buttons and separators (owned); see `ToolBar.button` and `ToolBar.separator`.
         children: []const *Widget = &.{},
         layout: core.Layout = .{ .padding = .{ .left = 4, .right = 4, .top = 4, .bottom = 4 } },
     };

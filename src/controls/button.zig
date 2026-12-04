@@ -7,6 +7,7 @@ const Press = @import("press.zig").Press;
 const Widget = core.Widget;
 const Ui = core.Ui;
 
+/// A push button. Create with `Button.create`; `on_click` runs when it is pressed.
 pub const Button = struct {
     base: Widget,
     caption: core.AccessText,
@@ -26,9 +27,13 @@ pub const Button = struct {
     pub const Options = struct {
         /// "&" marks the access key.
         text: []const u8 = "",
+        /// Look: `standard`, `accent` (the primary action) or `subtle` (tool bars).
         variant: Variant = .standard,
+        /// Runs on a click, Space or Enter while focused, or the access key.
         on_click: core.Callback(*Button) = .none,
+        /// Disabled buttons are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
+        /// Buttons default to their natural size (start-aligned) rather than stretching.
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };
 
@@ -42,6 +47,7 @@ pub const Button = struct {
         .act = act,
     };
 
+    /// Creates a button (its text is copied). The caller owns it until it is added to a container.
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*Button {
         const self = try gpa.create(Button);
         errdefer gpa.destroy(self);
@@ -57,14 +63,17 @@ pub const Button = struct {
         return self;
     }
 
+    /// The button's tree node, for containers and the `Widget` methods.
     pub fn widget(self: *Button) *Widget {
         return &self.base;
     }
 
+    /// The caption, without the "&" access-key markers.
     pub fn text(self: *const Button) []const u8 {
         return self.caption.text;
     }
 
+    /// Replaces the caption (copied; "&" marks the access key) and re-lays out.
     pub fn setText(self: *Button, s: []const u8) !void {
         try self.caption.set(self.base.gpa, s);
         self.base.access_key = self.caption.key;

@@ -3,6 +3,11 @@
 A custom-drawn, retained-mode GUI library for Zig (0.17.1), Windows 10+ first, designed so
 macOS and Linux backends can be added later. No dependencies.
 
+**Documentation:** [docs/guide.md](docs/guide.md) is the usage guide (app structure,
+ownership, layout, callbacks, every control). `zig build docs` generates the API reference
+into `zig-out/docs`; serve it with `python -m http.server -d zig-out/docs` and open
+http://localhost:8000.
+
 ## Status
 
 Milestones 1 to 8: the platform layer, the widget layer, text input and lists, the rest of
@@ -182,12 +187,14 @@ and time pickers.
 
 ```
 zig build test          # headless (Debug and ReleaseSafe) + win32 tests
+zig build run-counter   # the smallest complete app (walked through in docs/guide.md)
 zig build run-hello     # milestone 1: raw window, canvas and text
 zig build run-widgets   # milestone 2: controls, layout, focus, themes
 zig build run-inputs    # milestone 3: text boxes, combo boxes, lists, scrolling
 zig build run-gallery   # milestone 4: every standard control, menus, dialogs
 zig build run-grid_million  # milestones 5-6: DataGrid over a million rows, editable
 zig build bench         # milestone 7: grid sort, group and paint timings (ReleaseFast)
+zig build docs          # API reference into zig-out/docs
 zig build -Dbackend=headless
 ```
 
@@ -216,6 +223,6 @@ src/controls/                label, button, checkbox, panel, stack, grid, textbo
                              ...; tests*.zig
 src/controls/datagrid/       source.zig (DataSource, formatting, parsing), view.zig (sorting,
                              grouping), selection.zig, tsv.zig, grid.zig
-examples/hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig
+examples/counter.zig, hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig
 bench/bench.zig             timings for the grid's sort, group and paint (zig build bench)
 ```

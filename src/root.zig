@@ -4,8 +4,10 @@
 //!   platform  windows, input events, the backend's Canvas and text (win32, headless, ...)
 //!   gfx       platform-free geometry, colours, paths, text styles
 //!   core      widget tree, layout, events, focus, theme
-//!   controls  labels, buttons, check boxes, text boxes, lists, combo boxes, Stack, Grid,
-//!             ScrollView                                     (more in milestones 4..6)
+//!   controls  the standard set (labels, buttons, text boxes, lists, menus, dialogs, ...),
+//!             layout containers (Stack, Grid, Panel, ScrollView, Splitter) and DataGrid
+//!
+//! Start with docs/guide.md; examples/counter.zig is the smallest complete app.
 
 const std = @import("std");
 

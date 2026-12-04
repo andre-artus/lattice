@@ -7,6 +7,7 @@ const core = @import("../core/root.zig");
 const Widget = core.Widget;
 const Ui = core.Ui;
 
+/// A progress bar. Not focusable; screen readers see it as a range.
 pub const ProgressBar = struct {
     base: Widget,
     /// 0..1.
@@ -22,7 +23,9 @@ pub const ProgressBar = struct {
     const sweep_ms: f32 = 1600;
 
     pub const Options = struct {
+        /// How much is done, 0..1 (clamped).
         value: f32 = 0,
+        /// Animate a sweeping segment instead of showing `value` (unknown amount of work).
         indeterminate: bool = false,
         layout: core.Layout = .{},
     };
@@ -35,6 +38,7 @@ pub const ProgressBar = struct {
         .describe = describe,
     };
 
+    /// Creates a progress bar. The caller owns it until it is added to a container.
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*ProgressBar {
         const self = try gpa.create(ProgressBar);
         self.* = .{
@@ -46,10 +50,12 @@ pub const ProgressBar = struct {
         return self;
     }
 
+    /// The bar's tree node, for containers and the `Widget` methods.
     pub fn widget(self: *ProgressBar) *Widget {
         return &self.base;
     }
 
+    /// Sets how much is done, 0..1 (clamped), and redraws.
     pub fn setValue(self: *ProgressBar, v: f32) void {
         const x = std.math.clamp(v, 0, 1);
         if (x == self.value) return;
@@ -58,6 +64,7 @@ pub const ProgressBar = struct {
         self.base.a11yChanged(.range);
     }
 
+    /// Switches between the sweeping animation (true) and showing `value` (false).
     pub fn setIndeterminate(self: *ProgressBar, on: bool) void {
         if (self.indeterminate == on) return;
         self.indeterminate = on;

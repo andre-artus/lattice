@@ -93,18 +93,24 @@ pub const ListBox = struct {
     pub const Options = struct {
         /// Copied; ignored when `source` is set.
         items: []const []const u8 = &.{},
+        /// Items read on demand from the app's data (nothing copied); see `Source.of`.
+        /// Call `itemsChanged` when the count changes.
         source: ?Source = null,
         /// Ctrl+click and Shift+click select several items.
         multiple: bool = false,
+        /// The initially selected item.
         selected: ?usize = null,
         /// Rows tall when sized to content.
         visible_rows: usize = 6,
         /// Overrides the theme's row height.
         row_height: ?f32 = null,
+        /// Used inside ComboBox's popup: hover highlights and a click picks.
         dropdown: bool = false,
+        /// The selection changed (click, arrows, typing).
         on_select: core.Callback(*ListBox) = .none,
         /// Double click or Enter (a click in drop-down mode).
         on_activate: core.Callback(*ListBox) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{},
     };

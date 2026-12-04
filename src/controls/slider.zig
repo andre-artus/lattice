@@ -21,11 +21,17 @@ pub const Slider = struct {
     const track_h: f32 = 4;
 
     pub const Options = struct {
+        /// The value at the left end.
         min: f64 = 0,
+        /// The value at the right end.
         max: f64 = 100,
+        /// The initial value (clamped to `min`..`max`).
         value: f64 = 0,
+        /// Values snap to multiples of `step` from `min`; 0 is continuous (keys move 1/100).
         step: f64 = 1,
+        /// The value changed (dragging, clicking the track, or the keyboard).
         on_change: core.Callback(*Slider) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{ .min_width = 120 },
     };

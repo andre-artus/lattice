@@ -65,10 +65,15 @@ pub const Calendar = struct {
     pub const Options = struct {
         /// The month shown first and the keyboard's day (null: today).
         date: ?Date = null,
+        /// The day drawn as picked (null: none).
         selected: ?Date = null,
+        /// The earliest day that can be picked (null: no limit).
         min: ?Date = null,
+        /// The latest day that can be picked (null: no limit).
         max: ?Date = null,
+        /// The weeks' first column (null: the user's regional setting).
         first_weekday: ?Weekday = null,
+        /// A day was picked (click, Enter or Space); read `selected`.
         on_pick: core.Callback(*Calendar) = .none,
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };
@@ -356,8 +361,11 @@ pub const DatePicker = struct {
     const button_w: f32 = 32;
 
     pub const Options = struct {
+        /// The initial date (null: empty, showing the placeholder).
         value: ?Date = null,
+        /// The earliest date that can be picked or typed (null: no limit).
         min: ?Date = null,
+        /// The latest date that can be picked or typed (null: no limit).
         max: ?Date = null,
         /// How dates are written and read (null: the user's regional settings).
         locale: ?Locale = null,
@@ -365,6 +373,7 @@ pub const DatePicker = struct {
         placeholder: ?[]const u8 = null,
         /// The date changed (picked, stepped, or typed and confirmed).
         on_change: core.Callback(*DatePicker) = .none,
+        /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{ .align_x = .start, .align_y = .start },
     };

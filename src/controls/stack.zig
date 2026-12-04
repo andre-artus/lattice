@@ -14,9 +14,12 @@ pub const Stack = struct {
     spacing: f32,
 
     pub const Options = struct {
+        /// `.vertical` stacks top to bottom; `.horizontal` left to right.
         axis: Axis = .vertical,
+        /// Gap between children, in DIPs.
         spacing: f32 = 0,
         layout: core.Layout = .{},
+        /// Owned. Hidden children take no space.
         children: []const *Widget = &.{},
     };
 

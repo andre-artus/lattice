@@ -22,8 +22,11 @@ pub const ScrollView = struct {
     content: ?*Widget = null,
 
     pub const Options = struct {
+        /// The widget that scrolls (owned).
         content: ?*Widget = null,
+        /// Scroll vertically: the content gets its natural height.
         vertical: bool = true,
+        /// Scroll sideways: the content gets its natural width (otherwise the view's width).
         horizontal: bool = false,
         layout: core.Layout = .{},
     };

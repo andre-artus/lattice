@@ -1,0 +1,669 @@
+# lattice usage guide
+
+lattice is a custom-drawn, retained-mode GUI library for Zig 0.17. You build a tree of
+widgets once, keep pointers to the ones you need, and change them when your app's state
+changes; lattice redraws only what changed. This guide walks through how an app is put
+together. For every declaration, run `zig build docs` and open the generated reference
+(see [API reference](#api-reference)).
+
+Contents:
+
+1. [Setup](#1-setup)
+2. [A first app](#2-a-first-app)
+3. [How an app is put together](#3-how-an-app-is-put-together)
+4. [Widgets and ownership](#4-widgets-and-ownership)
+5. [Layout](#5-layout)
+6. [Callbacks and app state](#6-callbacks-and-app-state)
+7. [Changing the UI at runtime](#7-changing-the-ui-at-runtime)
+8. [Keyboard: focus, access keys and shortcuts](#8-keyboard-focus-access-keys-and-shortcuts)
+9. [Text input](#9-text-input)
+10. [Lists and combo boxes](#10-lists-and-combo-boxes)
+11. [Menus, tool bars, context menus and tooltips](#11-menus-tool-bars-context-menus-and-tooltips)
+12. [Dialogs and file pickers](#12-dialogs-and-file-pickers)
+13. [DataGrid](#13-datagrid)
+14. [Themes](#14-themes)
+15. [Accessibility](#15-accessibility)
+16. [Testing with the headless backend](#16-testing-with-the-headless-backend)
+17. [Control reference](#17-control-reference)
+18. [Limits](#18-limits)
+
+---
+
+## 1. Setup
+
+Add lattice as a dependency in `build.zig.zon`. Then import its module in `build.zig`:
+
+```zig
+const lattice = b.dependency("lattice", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("lattice", lattice.module("lattice"));
+
+if (target.result.os.tag == .windows) {
+    exe.win32_manifest = b.path("res/app.manifest"); // copy lattice's res/app.manifest
+    exe.subsystem = .windows; // no console window
+}
+```
+
+The manifest turns on per-monitor DPI awareness and common controls v6. Without it,
+Windows scales the window as a bitmap, which makes it blurry, and the native file
+dialogs look dated.
+
+The backend is picked at compile time: win32 on Windows, and headless everywhere else
+for now. Use `-Dbackend=headless` to force the headless backend, which has no windows
+and is meant for tests.
+
+lattice's own build steps:
+
+| Command | What it does |
+|---|---|
+| `zig build` | builds the library and every example into `zig-out/bin` |
+| `zig build run-counter` | runs an example (`counter`, `hello`, `widgets`, `inputs`, `gallery`, `grid_million`) |
+| `zig build test` | headless unit tests (Debug and ReleaseSafe), plus the win32 backend's own tests on Windows |
+| `zig build docs` | writes the API reference to `zig-out/docs` |
+| `zig build bench` | grid sorting, grouping and painting timings (ReleaseFast) |
+
+## 2. A first app
+
+[`examples/counter.zig`](../examples/counter.zig) is a complete program. It has a title
+label, a text box with a label, and two buttons.
+
+```zig
+const std = @import("std");
+const lt = @import("lattice");
+
+const App = struct {
+    ui: *lt.Ui = undefined,
+    count: i64 = 0,
+    total: *lt.Label = undefined,
+    name: *lt.TextBox = undefined,
+    buf: [96]u8 = undefined,
+
+    fn refresh(self: *App) void {
+        const who = self.name.text();
+        const s = std.fmt.bufPrint(&self.buf, "{s}: {d}", .{ if (who.len == 0) "Count" else who, self.count }) catch return;
+        self.total.setText(s) catch {}; // setText copies, so a stack buffer is fine
+    }
+    fn onAdd(self: *App, _: *lt.Button) void {
+        self.count += 1;
+        self.refresh();
+    }
+    fn onReset(self: *App, _: *lt.Button) void {
+        self.count = 0;
+        self.refresh();
+    }
+    fn onName(self: *App, _: *lt.TextBox) void {
+        self.refresh();
+    }
+};
+
+fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
+    app.total = try lt.Label.create(gpa, .{ .text = "Count: 0", .variant = .title });
+    app.name = try lt.TextBox.create(gpa, .{ .placeholder = "Name", .on_change = .of(App, app, App.onName) });
+
+    const name_label = try lt.Label.create(gpa, .{
+        .text = "&Name:",
+        .target = app.name.widget(), // Alt+N focuses the text box
+        .layout = .{ .align_y = .center },
+    });
+
+    const root = try lt.Stack.create(gpa, .{
+        .spacing = 12,
+        .layout = .{ .padding = .all(24) },
+        .children = &.{
+            app.total.widget(),
+            (try lt.Stack.create(gpa, .{ .axis = .horizontal, .spacing = 8, .children = &.{
+                name_label.widget(),
+                app.name.widget(),
+            } })).widget(),
+            (try lt.Stack.create(gpa, .{ .axis = .horizontal, .spacing = 8, .children = &.{
+                (try lt.Button.create(gpa, .{ .text = "&Add", .variant = .accent, .on_click = .of(App, app, App.onAdd) })).widget(),
+                (try lt.Button.create(gpa, .{ .text = "&Reset", .on_click = .of(App, app, App.onReset) })).widget(),
+            } })).widget(),
+        },
+    });
+    return root.widget();
+}
+
+pub fn main() !void {
+    var gpa_state: std.heap.DebugAllocator(.{}) = .init;
+    defer _ = gpa_state.deinit();
+    const gpa = gpa_state.allocator();
+
+    var platform: lt.Platform = undefined;
+    try platform.init(gpa, .{});
+    defer platform.deinit();
+
+    var app: App = .{};
+    app.ui = try lt.Ui.create(gpa, &platform, .{ .window = .{ .title = "Counter", .width = 360, .height = 220 } });
+    defer app.ui.destroy();
+
+    app.ui.setRoot(try build(gpa, &app));
+    app.ui.show();
+    platform.run(); // returns when the last window closes
+}
+```
+
+Run it with `zig build run-counter`. Tab moves the focus between the controls. Hold Alt
+to see the access keys, then press Alt+A to add, Alt+R to reset, or Alt+N to jump to the
+name box.
+
+## 3. How an app is put together
+
+An app has three objects, which are created in this order and torn down in reverse:
+
+1. **`lt.Platform`** is the backend: the event loop, the native services (clipboard,
+   dialogs, locale, the clock) and the GPU device. Make one per process, and set it up
+   in place with `init`, because it must not move.
+2. **`lt.Ui`** is one top-level window with its widget tree, focus, theme and timers.
+   `Ui.create(gpa, &platform, opts)` opens it hidden, and `ui.show()` shows it. A second
+   window is another `Ui` on the same platform. `ui.destroy()` frees the window and the
+   whole tree.
+3. **The widget tree** is set with `ui.setRoot(widget)`. The Ui then owns the tree.
+   Calling `setRoot` again destroys the old root.
+
+`Ui.Options`:
+
+```zig
+.{
+    .window = .{
+        .title = "My app",
+        .width = 800, .height = 600,          // client size, in DIPs
+        .min_width = 400, .min_height = 300,
+        .resizable = true,
+    },
+    .theme_mode = .system,                   // .system, .light or .dark
+}
+```
+
+`platform.run()` blocks until the last window closes or `platform.quit()` is called.
+To close a window from code, call `ui.window.?.close()`.
+
+**Units.** All sizes and positions are DIPs (device-independent pixels, 1/96 inch) as
+`f32`. lattice scales them to each monitor's DPI and redraws when the window moves to a
+monitor with a different DPI.
+
+**Strings** are UTF-8 everywhere in the API.
+
+## 4. Widgets and ownership
+
+Every control is a struct with a `create(gpa, options)` function that returns a heap
+pointer, for example `*lt.Button`. The tree is made of `*lt.Widget`, the header that
+every control embeds. `button.widget()` gets the header from the control, and
+`w.as(lt.Button)` goes the other way. `as` does not check the type, so use it only on a
+widget you know is a Button.
+
+The ownership rules:
+
+- **A container owns its children.** That includes `.children` passed to `create` and
+  anything added later with `addChild` or `insertChild`. Destroying a container destroys
+  its subtree.
+- **If a container's `create` fails, it destroys the children it was given.** So a
+  nested `try X.create(...)` expression never leaks. It also means you must not destroy
+  those children yourself after an error.
+- **`parent.removeChild(w)` detaches `w`.** The caller then owns it, and must add it
+  somewhere else or call `w.destroy()`.
+- **`w.destroy()`** detaches `w` from its parent (if it has one) and frees it and its
+  subtree.
+- **Strings are copied** when you pass them to an option or a setter, unless the
+  reference says otherwise. Slices you pass may live on the stack.
+- **Keep typed pointers to the widgets you change later** (`app.total`, `app.name` in
+  the counter). They stay valid until the widget is destroyed.
+
+Methods every widget has:
+
+| Method | Effect |
+|---|---|
+| `setVisible(bool)` | hides the widget; hidden widgets take no space in their container |
+| `setEnabled(bool)` | greys the widget out and skips it in the Tab order |
+| `setTooltip(text)` | shows a tooltip on hover (copied) |
+| `setAccessibleName(text)` | the name screen readers use when the widget has no caption |
+| `bringIntoView()` | scrolls enclosing ScrollViews until the widget is visible |
+| `addChild`, `insertChild`, `removeChild`, `destroy` | change the tree (containers) |
+
+## 5. Layout
+
+Layout runs in two passes, measure then arrange. It runs again by itself whenever a
+widget's size could have changed: new text, a hidden child, a resized window, a DPI
+change.
+
+Every control's options include `layout: lt.Layout`:
+
+| Field | Meaning |
+|---|---|
+| `margin`, `padding` | `lt.gfx.Insets`, e.g. `.all(8)` or `.{ .left = 4, .top = 2 }`. Margin is outside the widget, padding is between its edge and its content |
+| `width`, `height` | fixed size (`?f32`; null means measured) |
+| `min_width`, `max_width`, `min_height`, `max_height` | bounds on the measured or stretched size |
+| `align_x`, `align_y` | `.start`, `.center`, `.end` or `.stretch` within the space the container gives. Most widgets default to `.stretch`; buttons, check boxes, radio buttons, toggles, combo boxes and pickers default to `.start`, so they keep their natural size |
+| `row`, `col`, `row_span`, `col_span` | the cell in a `Grid` (ignored by other containers) |
+
+### Containers
+
+**`Stack`** places its children in a row or column:
+
+```zig
+try lt.Stack.create(gpa, .{ .axis = .horizontal, .spacing = 8, .children = &.{ a, b, c } })
+```
+
+**`Grid`** places them in rows and columns. Each track is `.fixed(px)`, `.auto` (sized
+to its content), `.star(weight)` (a share of what is left over) or `.fill`, which is
+the same as `.star(1)`:
+
+```zig
+try lt.Grid.create(gpa, .{
+    .columns = &.{ .auto, .fill },            // labels on the left, fields fill the rest
+    .rows = &.{ .auto, .auto, .fill },
+    .column_spacing = 12,
+    .row_spacing = 8,
+    .children = &.{
+        (try lt.Label.create(gpa, .{ .text = "&Name:", .layout = .{ .row = 0, .col = 0 } })).widget(),
+        (try lt.TextBox.create(gpa, .{ .layout = .{ .row = 0, .col = 1 } })).widget(),
+        // ...
+    },
+})
+```
+
+Other containers:
+
+- **`Panel`** is a plain background, or a raised card with `.variant = .card`.
+- **`ScrollView`** (`.content = w`) scrolls a single child.
+- **`GroupBox`** is a captioned frame.
+- **`Splitter`** is two panes with a draggable bar.
+- **`TabView`** holds pages.
+- **`StatusBar`** and **`ToolBar`** are horizontal bars.
+
+A typical window is a `Grid` with `.rows = &.{ .auto, .fill, .auto }`: a menu bar or
+header, the content, then a status bar.
+
+## 6. Callbacks and app state
+
+Controls report changes through typed callbacks, `lt.Callback(Arg)`, where `Arg` is a
+pointer to the control that fired. There are three ways to make one:
+
+```zig
+.on_click = .of(App, app, App.onSave),      // fn (self: *App, b: *lt.Button) void
+.on_click = .fromFn(quit),                  // fn (b: *lt.Button) void, with no context
+.on_click = .none,                          // the default
+```
+
+The usual pattern is a single `App` struct that holds the app's state and pointers to
+the widgets it updates, with handler methods on it. This is what every example does.
+The `App` must outlive the window, so declare it in `main` or allocate it on the heap.
+
+Handlers run on the UI thread, inside event dispatch. They may change any widget,
+including the one that fired. **To destroy the widget that fired, its container, the
+root, or the window itself, do it from `ui.post`**, which runs once the current event
+has finished:
+
+```zig
+fn onClose(self: *App, _: *lt.Button) void {
+    self.ui.post(.of(App, self, App.closeNow)); // fn (*App, *lt.Ui) void
+}
+```
+
+Timers: `ui.startTimer(widget, ms)` returns an id and `ui.stopTimer(id)` stops it. Each
+tick is sent to that widget as a `.timer` event. Controls use timers for their own
+animations, such as the caret blink and indeterminate progress, so apps mostly need
+them in custom controls.
+
+## 7. Changing the UI at runtime
+
+- **Setters** change a widget in place, and it redraws and re-lays out on its own:
+  `label.setText`, `progress.setValue`, `textbox.setText`, `listbox.setItems`,
+  `combo.setSelected`, `w.setVisible`, `w.setEnabled`.
+- **Adding and removing:** `container.addChild(w)`, `insertChild(i, w)`,
+  `removeChild(w)`, `w.destroy()`. Add or remove whole pages of UI this way, or keep
+  them in the tree and toggle `setVisible`.
+- **Replacing everything:** `ui.setRoot(new_root)` destroys the old tree.
+- **Focus:** `ui.setFocus(w)` moves the keyboard focus. Pass null to clear it.
+
+None of these calls paint right away. lattice collects the changes and paints once, on
+the next frame.
+
+## 8. Keyboard: focus, access keys and shortcuts
+
+- **Tab and Shift+Tab** move between focusable controls in tree order. Disabled and
+  hidden widgets are skipped.
+- **Access keys:** an `&` in a caption marks the next letter (`"&Save"`), and `&&`
+  gives a literal ampersand. Alt+letter activates the control from anywhere in the
+  window. The underlines appear while Alt is held. Labels pass their access key on to
+  `.target`, the control they describe, which is how a text box gets one (see the
+  counter).
+- **Menu shortcuts:** `.shortcut = "Ctrl+S"` on a menu item is shown in the menu and is
+  also a real key binding, active anywhere in a window that has a `MenuBar`.
+- **Buttons** respond to Space and Enter while they have focus. In a `Dialog`, Enter
+  presses the `.default` button and Esc the `.cancel` button.
+- **Inside controls:**
+  - Arrow keys, Home/End and PgUp/PgDn work in lists, trees, sliders and the grid.
+  - F4 or Alt+Down opens a combo box, a date picker or a time picker.
+  - F2 or typing edits a grid cell.
+
+## 9. Text input
+
+`TextBox` covers single-line, multi-line and password input:
+
+```zig
+try lt.TextBox.create(gpa, .{
+    .text = "initial",
+    .placeholder = "Search",       // shown while empty
+    .multiline = false,            // true: Enter inserts a newline
+    .wrap = true,                  // multi-line: wrap long lines
+    .rows = 4,                     // multi-line: preferred height in lines
+    .password = false,             // shows bullets; copy and cut are disabled
+    .read_only = false,
+    .max_length = null,            // in code points; null = unlimited
+    .on_change = .of(App, app, App.onEdit),    // every edit
+    .on_submit = .of(App, app, App.onEnter),   // Enter (single-line)
+    .on_blur = .of(App, app, App.onLeave),     // focus left
+})
+```
+
+`text()` returns the current UTF-8 text. The slice stays valid until the next edit.
+Other methods: `setText`, `setPlaceholder`, `setReadOnly`, `selectAll`,
+`select(start, end)`, `copy`, `cut`, `paste`, `undo` and `redo`.
+
+Built in, with nothing to set up:
+
+- the clipboard;
+- undo and redo (Ctrl+Z, Ctrl+Y);
+- word movement (Ctrl+arrows);
+- mouse and keyboard selection;
+- IME composition, with the candidate window placed at the caret.
+
+There is no built-in context menu. Attach a `ContextMenu` whose items call `cut`, `copy`
+and `paste` if you want one.
+
+Numbers, dates and times have their own controls:
+
+- `NumberBox` (`value`, `min`, `max`, `step`, `decimals`) has spin buttons and
+  arrow-key stepping.
+- `DatePicker` and `TimePicker` drop down a calendar or a time list. They read
+  `date()` or `time()` and format values with the system locale.
+- `Calendar` is the calendar on its own.
+
+## 10. Lists and combo boxes
+
+`ListBox` is virtualized: it builds rows only for what is on screen, so a million items
+cost nothing extra. Give it items in one of two ways:
+
+```zig
+// 1. A slice of strings, which the list copies:
+.items = &.{ "Red", "Green", "Blue" },
+
+// 2. Your own data, read on demand (nothing is copied):
+.source = lt.ListSource.of(Songs, &app.songs, Songs.count, Songs.title),
+// with fn count(*Songs) usize and fn title(*Songs, i: usize) []const u8
+```
+
+When a source's item count changes, call `list.itemsChanged()`. `StringList` is a ready
+source with owned strings: `append`, `clear`, then `.source = list.source()`.
+
+Other ListBox settings:
+
+- **Options:** `multiple` (Ctrl- and Shift-click), `selected`, `visible_rows` (preferred
+  height), `on_select`, and `on_activate` (Enter or a double click).
+- **Methods:** `selectedIndex`, `isSelected(i)`, `setSelectedIndex`, `ensureVisible`.
+
+`ComboBox` drops down a list below a field:
+
+```zig
+try lt.ComboBox.create(gpa, .{
+    .items = &.{ "Small", "Medium", "Large" },
+    .selected = 1,
+    .editable = false,      // true: the field is a text box, and the list offers suggestions
+    .placeholder = "Size",
+    .on_change = .of(App, app, App.onSize),
+})
+```
+
+Read the choice with `selectedIndex()`, `selectedText()` or `text()` (editable). Change
+it with `setSelected` and `setItems`.
+
+`TreeView` also works on demand. `tree.add(parent, text)` returns a node, and
+`setExpanded` opens it. A node marked `lazy` calls `on_expand` the first time it opens,
+so the app can add its children then.
+
+## 11. Menus, tool bars, context menus and tooltips
+
+```zig
+const bar = try lt.MenuBar.create(gpa, .{ .layout = .{ .row = 0 } });
+const file = try bar.addMenu("&File");
+_ = try file.add(.{ .text = "&New", .shortcut = "Ctrl+N", .on_click = .of(App, app, App.onNew) });
+_ = try file.add(.{ .text = "&Word wrap", .checkable = true, .checked = true, .on_click = .of(App, app, App.onWrap) });
+try file.addSeparator();
+const recent = try file.addSubmenu("&Recent");
+_ = try recent.add(.{ .text = "notes.txt", .tag = 1, .on_click = .of(App, app, App.onRecent) });
+```
+
+`add` returns the `*MenuItem`. Keep it if you want to change `enabled` or `checked`
+later. The handler receives the item, so a single handler can serve several items by
+reading `item.tag`.
+
+The other pieces:
+
+- **Tool bars:** `lt.ToolBar.button(gpa, "Save", cb)` and `lt.ToolBar.separator(gpa)`
+  make the children of a `ToolBar`.
+- **Context menus:** `const cm = try lt.ContextMenu.create(gpa)`, then `cm.add(...)` and
+  `cm.attach(widget)`. A right click or the Menu key opens it. The app owns it and calls
+  `cm.destroy()` after the widgets that use it.
+- **Tooltips:** `w.setTooltip("Saves the file (Ctrl+S)")`.
+
+Menus, drop-downs and tooltips are separate top-level windows, so they can extend past
+the edge of the main window.
+
+## 12. Dialogs and file pickers
+
+Message boxes use the system's own dialog:
+
+```zig
+const r = lt.Dialog.message(app.ui, .{
+    .title = "Unsaved changes",
+    .text = "Save before closing?",
+    .buttons = .yes_no_cancel,
+    .icon = .question,
+});
+```
+
+A custom dialog takes any widget as its content and frees itself after it closes. Read
+its content in `on_result`:
+
+```zig
+_ = try lt.Dialog.show(gpa, app.ui, .{
+    .title = "Rename",
+    .content = (try lt.TextBox.create(gpa, .{ .text = "old name" })).widget(), // owned by the dialog
+    .buttons = &.{
+        .{ .text = "Rename", .result = lt.Dialog.ok, .default = true },
+        .{ .text = "Cancel", .result = lt.Dialog.cancel, .cancel = true },
+    },
+    .on_result = .of(App, app, App.onRename),
+});
+
+fn onRename(self: *App, d: *lt.Dialog) void {
+    if (d.result != lt.Dialog.ok) return;
+    const name = d.content().as(lt.TextBox).text();
+    // ...
+}
+```
+
+File pickers are the native ones. The caller frees what they return:
+
+```zig
+if (try platform.openFiles(gpa, app.ui.window, .{
+    .title = "Open",
+    .filters = &.{ .{ .name = "Text files", .pattern = "*.txt;*.md" } },
+    .multiple = true,
+})) |paths| {
+    defer { for (paths) |p| gpa.free(p); gpa.free(paths); }
+    // ...
+}
+// platform.saveFile(gpa, window, .{ .file_name = "notes.txt", .default_ext = "txt" }) returns ?[]u8
+```
+
+## 13. DataGrid
+
+The grid stores no data. You give it a source: any struct with these methods.
+
+```zig
+const People = struct {
+    pub fn rowCount(self: *People) usize { ... }
+    /// `field` is the column's `.field`. Text may point into `scratch`, or into your data.
+    pub fn cell(self: *People, row: usize, field: usize, scratch: []u8) lt.CellValue { ... }
+    /// Optional: makes cells editable. Return false to reject a value.
+    pub fn setCell(self: *People, row: usize, field: usize, value: lt.CellValue) bool { ... }
+};
+```
+
+`CellValue` is one of `.none`, `.text`, `.int`, `.float`, `.boolean`, `.date` and
+`.time`. The type decides how a cell is drawn, sorted and edited: numbers are
+right-aligned, booleans are check boxes, and dates use the locale's format.
+
+```zig
+app.grid = try lt.DataGrid.create(gpa, .{
+    .source = .of(People, &app.people),
+    .columns = &.{
+        .{ .title = "#", .field = 0, .width = 90, .format = .{ .grouping = true }, .editor = .none },
+        .{ .title = "City", .field = 2, .width = 140, .editor = .choice, .choices = &cities },
+        .{ .title = "Joined", .field = 3, .width = 140, .editor = .date },
+        .{ .title = "Balance", .field = 6, .width = 130, .format = .{ .decimals = 2, .grouping = true } },
+    },
+    .frozen_cols = 1,
+    .on_cells_changed = .of(App, app, App.onEdited),
+});
+```
+
+What the grid does without any code from the app:
+
+- virtual scrolling (millions of rows);
+- sorting by clicking a header, with Shift-click for several keys;
+- resizing columns by dragging or double-clicking an edge, which autofits;
+- reordering columns by dragging;
+- multi-cell selection;
+- editing with F2, Enter or typing;
+- Ctrl+C copies TSV and Ctrl+V pastes;
+- frozen rows and columns.
+
+From code:
+
+| Call | Effect |
+|---|---|
+| `dataChanged()` | rows were added, removed or reordered: re-reads the count and re-sorts |
+| `valuesChanged()` | values changed but rows didn't move: only redraws |
+| `sortBy(field, dir)`, `setSort`, `clearSort`, `sortKeys` | sorting |
+| `setGroupBy(field)`, `setAllGroupsExpanded` | groups rows by a field's value |
+| `setFrozen(rows, cols)` | changes the frozen panes |
+| `currentCell`, `setCurrent`, `selectAll`, `isSelected` | the current cell and selection |
+| `addColumn`, `removeColumn`, `moveColumn`, `setColumnWidth`, `autofit` | columns |
+| `scrollToRow`, `scrollToColumn` | scrolling |
+
+[`examples/grid_million.zig`](../examples/grid_million.zig) shows all of this on up to
+five million generated rows.
+
+## 14. Themes
+
+`theme_mode` in `Ui.Options`, or `ui.setThemeMode(mode)` later, picks `.system`,
+`.light` or `.dark`. With `.system`, the window follows the Windows app theme as it
+changes, including the title bar. `ui.theme` holds the resolved colors, metrics and
+fonts that controls draw with. Read it when your own drawing should match, for example
+`ui.theme.is_dark`.
+
+Some controls take their own colors or styles: `Label.color`, `Label.style`,
+`Label.variant` (body, body_strong, caption, subtitle, title, muted) and `Button.variant` (standard, accent,
+subtle).
+
+Custom themes are not supported yet. Lattice replaces `ui.theme` with the light or dark
+preset whenever the mode or the system theme changes, so edits to it don't last.
+
+## 15. Accessibility
+
+On Windows, lattice is a UI Automation provider. Narrator, NVDA and Windows' Inspect
+tool see every control with its role, name, value and state. They also see patterns
+(toggle, value, range, selection, expand, scroll, grid) and events (focus changes, value
+and toggle changes).
+
+What the app needs to do:
+
+- **Give every control a name.** Captioned controls (buttons, check boxes, group boxes,
+  tabs) use their text. A text box, combo box or slider takes its name from a label
+  whose `.target` points to it, or from `w.setAccessibleName("Search")`.
+- **Keep everything reachable by keyboard.** Every control lattice ships works without
+  a mouse. Access keys make forms much faster to use.
+
+## 16. Testing with the headless backend
+
+The headless backend has no windows and no GPU. Text uses fixed metrics, and drawing
+records commands instead of painting. That makes layout, input, focus and control logic
+testable with `zig build test`:
+
+```zig
+test "Add increments the count" {
+    if (lt.platform.backend != .headless) return error.SkipZigTest;
+    var platform: lt.Platform = undefined;
+    try platform.init(std.testing.allocator, .{});
+    defer platform.deinit();
+    const ui = try lt.Ui.create(std.testing.allocator, &platform, .{
+        .window = .{ .width = 400, .height = 300 },
+        .theme_mode = .light,
+    });
+    defer ui.destroy();
+    // ... setRoot, then drive it:
+    const win = ui.window.?;
+    win.inject(.{ .pointer_down = .{ .pos = .{ .x = 30, .y = 80 }, .button = .left, .mods = .{} } });
+    win.inject(.{ .pointer_up = .{ .pos = .{ .x = 30, .y = 80 }, .button = .left, .mods = .{} } });
+    win.inject(.{ .key_down = .{ .key = .tab, .mods = .{} } });
+}
+```
+
+Build your test step against a lattice module made with `-Dbackend=headless`, or pass
+that option to the dependency. `src/controls/tests.zig` has many more examples
+(clicking, typing, menus and dialogs).
+
+## 17. Control reference
+
+| Control | What it is | Seen in |
+|---|---|---|
+| `Label` | text, optionally wrapped or ellipsized; its `&` access key focuses `.target` | every example |
+| `Button` | push button: standard, accent or subtle | counter, widgets |
+| `CheckBox` | two or three states | widgets |
+| `RadioButton` | one choice from a group (same `group` number under the same parent) | gallery |
+| `ToggleSwitch` | on/off switch | gallery |
+| `TextBox` | single-line, multi-line or password text | counter, inputs |
+| `NumberBox` | number with spin buttons | gallery |
+| `Slider` | value on a track | gallery |
+| `ProgressBar` | determinate or indeterminate progress | gallery |
+| `ComboBox` | drop-down list, or editable with suggestions | inputs |
+| `ListBox` | virtualized list, single or multiple selection | inputs |
+| `TreeView` | virtualized tree with lazy children | gallery |
+| `DatePicker`, `TimePicker`, `Calendar` | dates and times in the system locale | gallery |
+| `TabView` | pages with tabs | gallery |
+| `GroupBox`, `Panel` | captioned frame; background or card | gallery, widgets |
+| `Stack`, `Grid` | layout containers | every example |
+| `ScrollView` | scrolls one child | inputs, gallery |
+| `Splitter` | two panes with a draggable bar | gallery |
+| `MenuBar`, `ContextMenu` | menus with shortcuts, check items and submenus | gallery |
+| `ToolBar`, `StatusBar` | horizontal bars | gallery |
+| `Dialog` | modal dialog with custom content; system message boxes | gallery |
+| `DataGrid` | virtualized data grid | grid_million |
+
+## 18. Limits
+
+- **Windows only for now.** The headless backend runs anywhere, but macOS and Linux
+  backends are not written yet.
+- **No custom themes** (see [Themes](#14-themes)).
+- **No images or icons in controls yet.** Buttons, menus and lists show text.
+- **No drag and drop** between controls or from other apps (files), apart from the
+  grid's own column reordering.
+- **Single-threaded:** create and change widgets only on the thread that runs
+  `platform.run()`.
+- **Writing your own control** means implementing a `Widget.VTable` (measure, arrange,
+  paint, event, a11y). There is no guide for that yet. `src/controls/label.zig` is the
+  simplest control to copy from, and `progress.zig` the simplest one with a timer.
+
+## API reference
+
+`zig build docs` writes the reference to `zig-out/docs`. Browsers won't load the page
+from `file://`, so serve the folder:
+
+```sh
+python -m http.server -d zig-out/docs 8000
+```
+
+Then open http://localhost:8000. Every public declaration is listed by module (`Ui`,
+`Widget`, `controls`, `gfx`, `platform`), with its doc comments and source.
