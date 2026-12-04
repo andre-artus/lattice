@@ -69,6 +69,13 @@ pub const Ui = struct {
     /// Files were dropped on the window (needs `.window = .{ .accept_files = true }`). The
     /// paths are valid only during the call; `hitTest(drop.pos)` says what they landed on.
     on_files_dropped: Callback(platform.FileDrop) = .none,
+    /// A key or mouse button press that no widget, menu shortcut, access key or Tab
+    /// navigation used: the app's own bindings (next/previous with the arrow keys while a
+    /// viewer has focus, the mouse's back and forward buttons). `UnhandledInput.within`
+    /// tells where focus or the pointer was. A key a text box types still arrives here as
+    /// a key press (its character went to the box), so check `within` before acting on
+    /// plain letters.
+    on_unhandled_input: Callback(UnhandledInput) = .none,
     /// Widgets that assistive technology has asked about, by accessibility id.
     a11y_ids: std.AutoHashMapUnmanaged(u32, *Widget) = .empty,
     next_a11y_id: u32 = 0,
@@ -88,6 +95,23 @@ pub const Ui = struct {
         anywhere: bool = false,
     };
     pub const KeyGrab = struct { owner: *Widget, handler: Callback(Event) };
+
+    /// Input that went unused (`on_unhandled_input`).
+    pub const UnhandledInput = struct {
+        input: union(enum) {
+            key_down: platform.KeyEvent,
+            pointer_down: platform.ButtonEvent,
+        },
+        /// Where it went: the focused widget (keys) or the one under the pointer (buttons).
+        /// Null when there was none. Valid only during the call.
+        target: ?*Widget,
+
+        /// The input went to `w` or something inside it.
+        pub fn within(self: UnhandledInput, w: *const Widget) bool {
+            const t = self.target orelse return false;
+            return w.isAncestorOrSelf(t);
+        }
+    };
 
     pub const Options = struct {
         window: platform.Window.Options = .{},
@@ -802,7 +826,10 @@ pub const Ui = struct {
                         break;
                     };
                 }
-                if (hit) |t| _ = self.route(t, .{ .pointer_down = b });
+                const version = self.tree_version;
+                const handled = if (hit) |t| self.route(t, .{ .pointer_down = b }) else false;
+                if (!handled and version == self.tree_version)
+                    self.on_unhandled_input.call(.{ .input = .{ .pointer_down = b }, .target = hit });
             },
             .pointer_up => |b| {
                 const hit = interactive(self.hitTest(b.pos));
@@ -901,9 +928,12 @@ pub const Ui = struct {
                 if (self.accessKey(ch)) {
                     self.show_access_keys = false;
                     self.invalidate();
+                    return;
                 }
             }
         }
+        if (k.key == .alt) return;
+        self.on_unhandled_input.call(.{ .input = .{ .key_down = k }, .target = self.focused orelse self.root });
     }
 };
 

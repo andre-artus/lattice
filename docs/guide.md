@@ -404,6 +404,22 @@ yet (see [limitations](limitations.md)).
   also a real key binding, active anywhere in a window that has a `MenuBar`.
 - **Buttons** respond to Space and Enter while they have focus. In a `Dialog`, Enter
   presses the `.default` button and Esc the `.cancel` button.
+- **App bindings:** a key press or mouse button that no widget, menu shortcut, access
+  key or Tab used goes to `ui.on_unhandled_input`. That is where an app's own keys go,
+  such as arrows that step through files while a viewer has focus, or the mouse's back
+  and forward buttons. `in.within(widget)` says whether focus (for keys) or the pointer
+  (for buttons) was inside `widget`:
+
+  ```zig
+  app.ui.on_unhandled_input = .of(App, &app, App.onInput);
+
+  fn onInput(self: *App, in: lt.Ui.UnhandledInput) void {
+      switch (in.input) {
+          .key_down => |k| if (in.within(self.viewer.widget()) and k.key == .right) self.next(),
+          .pointer_down => |b| if (b.button == .forward) self.next(),
+      }
+  }
+  ```
 - **Inside controls:**
   - Arrow keys, Home/End and PgUp/PgDn work in lists, trees, sliders and the grid.
   - F4 or Alt+Down opens a combo box, a date picker or a time picker.
