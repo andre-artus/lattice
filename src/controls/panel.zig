@@ -62,6 +62,18 @@ pub const Panel = struct {
         return &self.base;
     }
 
+    /// Changes the fill colour (null: the variant's).
+    pub fn setBackground(self: *Panel, c: ?gfx.Color) void {
+        self.background = c;
+        self.base.invalidate();
+    }
+
+    /// Changes the border colour (null: the variant's).
+    pub fn setBorder(self: *Panel, c: ?gfx.Color) void {
+        self.border = c;
+        self.base.invalidate();
+    }
+
     fn destroy(w: *Widget) void {
         w.gpa.destroy(w.as(Panel));
     }
