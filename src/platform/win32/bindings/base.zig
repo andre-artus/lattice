@@ -164,6 +164,10 @@ pub fn narrowMap(gpa: std.mem.Allocator, s: []const u16, map: *std.ArrayList(u32
 // ---------------------------------------------------------------- kernel32 / ole32 / advapi32
 pub extern "kernel32" fn GetModuleHandleW(?WSTR) callconv(.winapi) ?HMODULE;
 pub extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+/// A slim reader/writer lock (zero-initialised; never moved while in use).
+pub const SRWLOCK = extern struct { ptr: ?*anyopaque = null };
+pub extern "kernel32" fn AcquireSRWLockExclusive(*SRWLOCK) callconv(.winapi) void;
+pub extern "kernel32" fn ReleaseSRWLockExclusive(*SRWLOCK) callconv(.winapi) void;
 pub extern "kernel32" fn OutputDebugStringW(WSTR) callconv(.winapi) void;
 
 pub extern "kernel32" fn GlobalAlloc(flags: u32, bytes: usize) callconv(.winapi) ?HANDLE;

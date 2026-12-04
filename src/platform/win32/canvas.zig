@@ -7,6 +7,8 @@ const Path = @import("../../gfx/path.zig").Path;
 const base = @import("bindings/base.zig");
 const d2d = @import("bindings/d2d.zig");
 const TextLayout = @import("text.zig").TextLayout;
+const image = @import("../../gfx/image.zig");
+const Image = image.Image;
 
 const Point = types.Point;
 const Rect = types.Rect;
@@ -57,6 +59,9 @@ pub const Canvas = struct {
     clip_depth: usize = 0,
     /// Set when a path failed to build (out of memory, Direct2D error).
     failed: bool = false,
+    /// Which GPU device the context belongs to (Platform.device_losses): an image's GPU
+    /// copy made on an earlier one is stale.
+    device_generation: u32 = 0,
 
     const max_depth = 64;
 
@@ -146,6 +151,33 @@ pub const Canvas = struct {
     /// Draws `layout` with its box's top-left corner at `origin`.
     pub fn drawText(self: *Canvas, layout: *const TextLayout, origin: Point, c: Color) void {
         self.dc.drawTextLayout(point2F(origin), layout.layout, self.paint(c));
+    }
+
+    // ------------------------------------------------------------ images
+    /// Draws `img` into `dst` (DIPs) with `opts.fit`. The first draw uploads the pixels to
+    /// the GPU; the copy stays with the image until it is released, the device is lost or
+    /// `dropNative` is called.
+    pub fn drawImage(self: *Canvas, img: *Image, dst: Rect, opts: image.DrawImageOptions) void {
+        if (img.native != null and img.native_generation != self.device_generation) img.dropNative();
+        if (img.native == null) {
+            const bmp = self.dc.createBitmapFrom(.{ .width = img.width, .height = img.height }, img.pixels, img.width * 4) catch {
+                self.failed = true;
+                return;
+            };
+            img.native = bmp;
+            img.native_generation = self.device_generation;
+            img.native_release = releaseBitmap;
+        }
+        const bmp: *d2d.Bitmap1 = @ptrCast(@alignCast(img.native.?));
+        const p = image.placement(img.width, img.height, dst, opts.fit);
+        if (p.dst.w <= 0 or p.dst.h <= 0) return;
+        const mode: u32 = if (opts.smooth) d2d.INTERPOLATION_MODE_HIGH_QUALITY_CUBIC else d2d.INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+        self.dc.drawBitmap(bmp, rectF(p.dst), std.math.clamp(opts.opacity, 0, 1), mode, rectF(p.src));
+    }
+
+    fn releaseBitmap(p: *anyopaque) void {
+        const bmp: *d2d.Bitmap1 = @ptrCast(@alignCast(p));
+        base.release(bmp);
     }
 
     // ------------------------------------------------------------ internals

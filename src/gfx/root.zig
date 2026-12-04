@@ -18,6 +18,11 @@ pub const VerticalAlign = types.VerticalAlign;
 pub const TextOptions = types.TextOptions;
 pub const TextHit = types.TextHit;
 pub const Path = @import("path.zig").Path;
+const image = @import("image.zig");
+pub const Image = image.Image;
+pub const Fit = image.Fit;
+pub const DrawImageOptions = image.DrawImageOptions;
+pub const imagePlacement = image.placement;
 
 pub const Canvas = platform.Canvas;
 pub const TextSystem = platform.TextSystem;
@@ -26,4 +31,5 @@ pub const TextLayout = platform.TextLayout;
 test {
     _ = types;
     _ = @import("path.zig");
+    _ = image;
 }

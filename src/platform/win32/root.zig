@@ -36,6 +36,14 @@ pub const Platform = struct {
     software: bool = false,
     /// GPU resets so far; after `max_device_losses` the platform stays on WARP.
     device_losses: u32 = 0,
+    /// Tasks posted from any thread (postToUi), run on the UI thread from `task_hwnd`'s
+    /// message. `tasks_signalled`: a message is on its way, so posting needn't send another.
+    tasks_lock: base.SRWLOCK = .{},
+    tasks: std.ArrayList(event.Task) = .empty,
+    tasks_signalled: bool = false,
+    /// A message-only window that receives the "tasks posted" message, so tasks run even
+    /// with no window open and inside modal loops (menus, dialogs, window dragging).
+    task_hwnd: ?u.HWND = null,
     /// Storage for the AM/PM texts `locale()` returns.
     am_buf: [32]u8 = undefined,
     pm_buf: [32]u8 = undefined,
@@ -43,6 +51,8 @@ pub const Platform = struct {
     pub const class_name = base.L("lattice.window");
     /// Popups (menus, drop-downs, tooltips); they draw their own shade.
     pub const popup_class_name = base.L("lattice.popup");
+    pub const task_class_name = base.L("lattice.tasks");
+    const WM_TASKS = u.WM_APP + 1;
 
     /// The GPU resources; lost together when the driver resets, made again on next paint.
     pub const Devices = struct {
@@ -88,16 +98,61 @@ pub const Platform = struct {
         if (u.RegisterClassExW(&pc) == 0) return error.RegisterClassFailed;
         errdefer _ = u.UnregisterClassW(popup_class_name, hinstance);
 
+        var tc = wc;
+        tc.style = 0;
+        tc.lpfnWndProc = taskWndProc;
+        tc.lpszClassName = task_class_name;
+        if (u.RegisterClassExW(&tc) == 0) return error.RegisterClassFailed;
+        errdefer _ = u.UnregisterClassW(task_class_name, hinstance);
+
         const factory = try d2d.Factory1.create();
         errdefer base.release(factory);
+        var text_system = try TextSystem.init(gpa);
+        errdefer text_system.deinit();
         self.* = .{
             .gpa = gpa,
             .hinstance = hinstance,
             .d2d_factory = factory,
-            .text = try TextSystem.init(gpa),
+            .text = text_system,
             .com = com,
             .software = opts.software,
         };
+        const th = u.CreateWindowExW(0, task_class_name, task_class_name, 0, 0, 0, 0, 0, u.HWND_MESSAGE, null, hinstance, null) orelse return error.CreateWindowFailed;
+        _ = u.SetWindowLongPtrW(th, u.GWLP_USERDATA, @bitCast(@intFromPtr(self)));
+        self.task_hwnd = th;
+    }
+
+    /// Hands `task` to the UI thread; it runs from the event loop soon after, in posting
+    /// order. Safe to call from any thread (the platform's allocator must be thread-safe,
+    /// as std's DebugAllocator and smp_allocator are). Tasks still queued when the platform
+    /// is deinitialised are dropped without running.
+    pub fn postToUi(self: *Platform, task: event.Task) !void {
+        base.AcquireSRWLockExclusive(&self.tasks_lock);
+        defer base.ReleaseSRWLockExclusive(&self.tasks_lock);
+        try self.tasks.append(self.gpa, task);
+        if (self.tasks_signalled) return;
+        if (u.PostMessageW(self.task_hwnd.?, WM_TASKS, 0, 0) == 0) return error.PostFailed; // stays queued
+        self.tasks_signalled = true;
+    }
+
+    /// Runs the posted tasks (the task window's message does this).
+    pub fn runPostedTasks(self: *Platform) void {
+        base.AcquireSRWLockExclusive(&self.tasks_lock);
+        var batch = self.tasks;
+        self.tasks = .empty;
+        self.tasks_signalled = false;
+        base.ReleaseSRWLockExclusive(&self.tasks_lock);
+        defer batch.deinit(self.gpa);
+        for (batch.items) |t| t.run();
+    }
+
+    fn taskWndProc(hwnd: u.HWND, msg: u32, wp: u.WPARAM, lp: u.LPARAM) callconv(.winapi) u.LRESULT {
+        if (msg == WM_TASKS) {
+            const ptr: usize = @bitCast(u.GetWindowLongPtrW(hwnd, u.GWLP_USERDATA));
+            if (ptr != 0) @as(*Platform, @ptrFromInt(ptr)).runPostedTasks();
+            return 0;
+        }
+        return u.DefWindowProcW(hwnd, msg, wp, lp);
     }
 
     /// Destroys any windows still open and releases everything.
@@ -112,6 +167,12 @@ pub const Platform = struct {
         base.release(self.d2d_factory);
         _ = u.UnregisterClassW(class_name, self.hinstance);
         _ = u.UnregisterClassW(popup_class_name, self.hinstance);
+        if (self.task_hwnd) |h| {
+            _ = u.SetWindowLongPtrW(h, u.GWLP_USERDATA, 0);
+            _ = u.DestroyWindow(h);
+        }
+        _ = u.UnregisterClassW(task_class_name, self.hinstance);
+        self.tasks.deinit(self.gpa);
         if (self.com) base.CoUninitialize();
         self.* = undefined;
     }
@@ -509,4 +570,61 @@ test "locale and local time come back sane" {
     try std.testing.expect(loc.am.len > 0 and loc.pm.len > 0);
     const n = p.now();
     try std.testing.expect(n.date.year >= 2024 and datetime.Date.init(n.date.year, n.date.month, n.date.day) != null);
+}
+
+test "postToUi runs tasks from other threads on the UI thread, in order" {
+    var p: Platform = undefined;
+    try p.init(std.testing.allocator, .{ .software = true });
+    defer p.deinit();
+    const Count = struct {
+        n: usize = 0,
+        ui: std.Thread.Id,
+        wrong_thread: bool = false,
+        fn bump(c: *@This()) void {
+            if (std.Thread.getCurrentId() != c.ui) c.wrong_thread = true;
+            c.n += 1;
+        }
+        fn worker(pl: *Platform, c: *@This()) void {
+            for (0..50) |_| pl.postToUi(event.Task.of(@This(), c, bump)) catch {};
+        }
+    };
+    var count: Count = .{ .ui = std.Thread.getCurrentId() };
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Count.worker, .{ &p, &count });
+    for (threads) |t| t.join();
+    // Pump this thread's messages: the task window's message runs the queue.
+    var msg: u.MSG = undefined;
+    var spins: usize = 0;
+    while (count.n < 200 and spins < 1000) : (spins += 1) {
+        while (u.PeekMessageW(&msg, null, 0, 0, u.PM_REMOVE) != 0) _ = u.DispatchMessageW(&msg);
+    }
+    try std.testing.expectEqual(@as(usize, 200), count.n);
+    try std.testing.expect(!count.wrong_thread);
+}
+
+test "drawImage uploads once, and again after a device loss" {
+    const Image = @import("../../gfx/image.zig").Image;
+    var p: Platform = undefined;
+    try p.init(std.testing.allocator, .{ .software = true });
+    defer p.deinit();
+    const img = try Image.filled(std.testing.allocator, 8, 4, .{ 0, 0, 255, 255 });
+    defer img.release();
+    for (0..2) |round| {
+        const dev = try p.gpu();
+        const target = try dev.dc.createTargetBitmap(.{ .width = 32, .height = 32 });
+        defer base.release(target);
+        dev.dc.setTarget(target.image());
+        dev.dc.beginDraw();
+        var c: canvas.Canvas = .{ .dc = dev.dc, .brush = dev.brush, .factory = p.d2d_factory, .strokes = &p.strokes, .scale = 1, .device_generation = p.device_losses };
+        c.drawImage(img, .{ .x = 0, .y = 0, .w = 32, .h = 16 }, .{ .fit = .contain });
+        const first = img.native;
+        c.drawImage(img, .{ .x = 0, .y = 16, .w = 32, .h = 16 }, .{ .fit = .cover, .opacity = 0.5 });
+        try std.testing.expectEqual(first, img.native); // drawn again from the same GPU copy
+        try dev.dc.endDraw();
+        dev.dc.setTarget(null);
+        try std.testing.expect(!c.failed);
+        try std.testing.expect(img.native != null);
+        try std.testing.expectEqual(p.device_losses, img.native_generation);
+        if (round == 0) p.deviceLost(); // the next round's canvas sees a new generation
+    }
 }

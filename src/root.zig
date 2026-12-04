@@ -85,6 +85,7 @@ pub const Key = platform.Key;
 pub const Mods = platform.Mods;
 pub const MouseButton = platform.MouseButton;
 pub const Cursor = platform.Cursor;
+pub const Task = platform.Task;
 
 pub const Canvas = gfx.Canvas;
 pub const TextLayout = gfx.TextLayout;
@@ -96,6 +97,9 @@ pub const Color = gfx.Color;
 pub const Path = gfx.Path;
 pub const TextStyle = gfx.TextStyle;
 pub const TextOptions = gfx.TextOptions;
+pub const Image = gfx.Image;
+pub const Fit = gfx.Fit;
+pub const DrawImageOptions = gfx.DrawImageOptions;
 
 test {
     _ = gfx;

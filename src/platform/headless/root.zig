@@ -5,6 +5,7 @@
 const std = @import("std");
 const types = @import("../../gfx/types.zig");
 const Path = @import("../../gfx/path.zig").Path;
+const image = @import("../../gfx/image.zig");
 const event = @import("../event.zig");
 const datetime = @import("../../datetime.zig");
 const a11y = @import("../a11y.zig");
@@ -38,6 +39,9 @@ pub const Platform = struct {
     /// (null: cancelled).
     next_message: event.MessageResult = .ok,
     messages_shown: usize = 0,
+    /// Tasks posted from any thread; run by `run` or `runPostedTasks`.
+    tasks_lock: std.atomic.Mutex = .unlocked,
+    tasks: std.ArrayList(event.Task) = .empty,
     next_files: ?[]const []const u8 = null,
 
     pub const InitOptions = struct {
@@ -52,12 +56,14 @@ pub const Platform = struct {
         while (self.windows.getLastOrNull()) |w| w.destroy();
         self.windows.deinit(self.gpa);
         if (self.clipboard) |*c| c.deinit(self.gpa);
+        self.tasks.deinit(self.gpa);
         self.text.deinit();
         self.* = undefined;
     }
     /// Closes windows that asked to close, then paints every window that asked for it,
     /// once; there is no event source to wait on.
     pub fn run(self: *Platform) void {
+        self.runPostedTasks();
         var i: usize = self.windows.items.len;
         while (i > 0) {
             i -= 1;
@@ -72,6 +78,28 @@ pub const Platform = struct {
         }
         for (self.windows.items) |w| if (w.needs_paint) w.paint() catch {};
     }
+    /// Queues `task` for the UI thread (any thread may call this); `run` and
+    /// `runPostedTasks` run the queue.
+    pub fn postToUi(self: *Platform, task: event.Task) !void {
+        self.lockTasks();
+        defer self.tasks_lock.unlock();
+        try self.tasks.append(self.gpa, task);
+    }
+
+    /// Runs the queued tasks, in posting order (tests call this).
+    pub fn runPostedTasks(self: *Platform) void {
+        self.lockTasks();
+        var batch = self.tasks;
+        self.tasks = .empty;
+        self.tasks_lock.unlock();
+        defer batch.deinit(self.gpa);
+        for (batch.items) |t| t.run();
+    }
+
+    fn lockTasks(self: *Platform) void {
+        while (!self.tasks_lock.tryLock()) std.atomic.spinLoopHint();
+    }
+
     pub fn messageBox(self: *Platform, owner: ?*Window, opts: event.MessageOptions) event.MessageResult {
         _ = owner;
         _ = opts;
@@ -354,6 +382,9 @@ pub const Canvas = struct {
         pop_clip,
         /// The text is copied (owned by the command).
         text: struct { text: []u8, origin: Point, color: Color },
+        /// `image` identifies the image (it may be gone by the time a test looks); `dst` is
+        /// where it went (window coordinates) and `src` the part shown (image pixels).
+        image: struct { image: *const anyopaque, dst: Rect, src: Rect, opacity: f32 },
 
         pub fn deinit(c: *Command, gpa: std.mem.Allocator) void {
             if (c.* == .text) gpa.free(c.text.text);
@@ -377,6 +408,13 @@ pub const Canvas = struct {
     }
     fn atP(self: *const Canvas, p: Point) Point {
         return p.add(self.origin);
+    }
+
+    /// Records where `img` goes (see `Command.image`); nothing is uploaded.
+    pub fn drawImage(self: *Canvas, img: *image.Image, dst: Rect, opts: image.DrawImageOptions) void {
+        const p = image.placement(img.width, img.height, dst, opts.fit);
+        if (p.dst.w <= 0 or p.dst.h <= 0) return;
+        self.record(.{ .image = .{ .image = img, .dst = self.at(p.dst), .src = p.src, .opacity = std.math.clamp(opts.opacity, 0, 1) } });
     }
 
     pub fn clear(self: *Canvas, c: Color) void {
@@ -635,4 +673,39 @@ test "window paints into a recording canvas" {
     try std.testing.expectEqualStrings("hi", w.last_frame.items[2].text.text);
     w.resize(.{ .w = 500, .h = 500 });
     try std.testing.expectEqual(Size{ .w = 500, .h = 500 }, state.resized.?);
+}
+
+test "postToUi queues tasks from any thread; run executes them in order" {
+    var p: Platform = undefined;
+    try p.init(std.testing.allocator, .{});
+    defer p.deinit();
+    const Log = struct {
+        n: std.atomic.Value(usize) = .init(0),
+        fn bump(l: *@This()) void {
+            _ = l.n.fetchAdd(1, .monotonic);
+        }
+        fn worker(pl: *Platform, l: *@This()) void {
+            for (0..100) |_| pl.postToUi(event.Task.of(@This(), l, bump)) catch {};
+        }
+    };
+    var log: Log = .{};
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Log.worker, .{ &p, &log });
+    for (threads) |t| t.join();
+    try std.testing.expectEqual(@as(usize, 0), log.n.load(.monotonic));
+    p.run();
+    try std.testing.expectEqual(@as(usize, 400), log.n.load(.monotonic));
+}
+
+test "drawImage records where the image went" {
+    var c: Canvas = .{ .gpa = std.testing.allocator };
+    defer c.deinit();
+    const img = try image.Image.filled(std.testing.allocator, 100, 50, .{ 0, 0, 0, 255 });
+    defer img.release();
+    c.translate(10, 20);
+    c.drawImage(img, .{ .x = 0, .y = 0, .w = 100, .h = 100 }, .{ .fit = .contain, .opacity = 2 });
+    const cmd = c.commands.items[0].image;
+    try std.testing.expectEqual(@as(*const anyopaque, img), cmd.image);
+    try std.testing.expectEqual(Rect{ .x = 10, .y = 45, .w = 100, .h = 50 }, cmd.dst);
+    try std.testing.expectEqual(@as(f32, 1), cmd.opacity);
 }

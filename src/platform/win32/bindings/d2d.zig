@@ -57,6 +57,8 @@ pub const StrokeStyleProperties1 = extern struct {
 };
 
 pub const DXGI_FORMAT_B8G8R8A8_UNORM = 87;
+pub const INTERPOLATION_MODE_NEAREST_NEIGHBOR = 0;
+pub const INTERPOLATION_MODE_HIGH_QUALITY_CUBIC = 5;
 pub const ALPHA_MODE_PREMULTIPLIED = 1;
 pub const ALPHA_MODE_IGNORE = 3;
 pub const BITMAP_OPTIONS_TARGET = 0x1;
@@ -252,10 +254,14 @@ pub const DeviceContext = extern struct {
         EndDraw: *const fn (Self, ?*u64, ?*u64) callconv(.winapi) HRESULT, // 49
         _p50: Pad, // 50 GetPixelFormat
         SetDpi: *const fn (Self, f32, f32) callconv(.winapi) void, // 51
-        _p52: [10]Pad, // 52 GetDpi .. 61 CreateColorContextFromWicColorContext
+        _p52: [5]Pad, // 52 GetDpi .. 56 IsSupported
+        CreateBitmap: *const fn (Self, SizeU, ?*const anyopaque, u32, *const BitmapProperties1, *?*Bitmap1) callconv(.winapi) HRESULT, // 57
+        _p58: [4]Pad, // 58 CreateBitmapFromWicBitmap .. 61 CreateColorContextFromWicColorContext
         CreateBitmapFromDxgiSurface: *const fn (Self, *anyopaque, ?*const BitmapProperties1, *?*Bitmap1) callconv(.winapi) HRESULT, // 62
         _p63: [11]Pad, // 63 CreateEffect .. 73 GetDevice
         SetTarget: *const fn (Self, ?*Image) callconv(.winapi) void, // 74
+        _p75: [10]Pad, // 75 GetTarget .. 84 DrawGdiMetafile
+        DrawBitmap: *const fn (Self, *Bitmap1, ?*const RectF, f32, u32, ?*const RectF, ?*const anyopaque) callconv(.winapi) void, // 85 (ID2D1DeviceContext's)
     },
 
     pub fn createSolidBrush(self: *DeviceContext, c: ColorF) Error!*SolidColorBrush {
@@ -274,6 +280,22 @@ pub const DeviceContext = extern struct {
         };
         try check(self.vtbl.CreateBitmapFromDxgiSurface(self, surface, &props, &out));
         return out.?;
+    }
+    /// A drawable bitmap holding a copy of premultiplied BGRA `pixels` (`pitch` bytes a row).
+    pub fn createBitmapFrom(self: *DeviceContext, size: SizeU, pixels: []const u8, pitch: u32) Error!*Bitmap1 {
+        var out: ?*Bitmap1 = null;
+        try check(self.vtbl.CreateBitmap(self, size, pixels.ptr, pitch, &.{}, &out));
+        return out.?;
+    }
+    /// An offscreen bitmap to draw into (tests).
+    pub fn createTargetBitmap(self: *DeviceContext, size: SizeU) Error!*Bitmap1 {
+        var out: ?*Bitmap1 = null;
+        try check(self.vtbl.CreateBitmap(self, size, null, 0, &.{ .options = BITMAP_OPTIONS_TARGET }, &out));
+        return out.?;
+    }
+    /// Draws the `src` part of `b` (pixels; null: all) into `dest` (DIPs).
+    pub fn drawBitmap(self: *DeviceContext, b: *Bitmap1, dest: RectF, opacity: f32, mode: u32, src: ?RectF) void {
+        if (src) |s| self.vtbl.DrawBitmap(self, b, &dest, opacity, mode, &s, null) else self.vtbl.DrawBitmap(self, b, &dest, opacity, mode, null, null);
     }
     pub fn setTarget(self: *DeviceContext, img: ?*Image) void {
         self.vtbl.SetTarget(self, img);
@@ -348,4 +370,14 @@ test "struct layouts match the SDK" {
     try std.testing.expectEqual(32, @sizeOf(StrokeStyleProperties1));
     try std.testing.expectEqual(24, @sizeOf(RoundedRect));
     try std.testing.expectEqual(16, @sizeOf(Ellipse));
+}
+
+test "device context vtable slots are where the SDK puts them" {
+    const V = @typeInfo(@FieldType(DeviceContext, "vtbl")).pointer.child;
+    const slot = @sizeOf(usize);
+    try std.testing.expectEqual(8 * slot, @offsetOf(V, "CreateSolidColorBrush"));
+    try std.testing.expectEqual(57 * slot, @offsetOf(V, "CreateBitmap"));
+    try std.testing.expectEqual(62 * slot, @offsetOf(V, "CreateBitmapFromDxgiSurface"));
+    try std.testing.expectEqual(74 * slot, @offsetOf(V, "SetTarget"));
+    try std.testing.expectEqual(85 * slot, @offsetOf(V, "DrawBitmap"));
 }

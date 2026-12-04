@@ -29,6 +29,7 @@ pub const TextLayout = impl.TextLayout;
 pub const Event = impl.Event;
 pub const Handler = impl.Handler;
 
+pub const Task = event.Task;
 pub const Key = event.Key;
 pub const Mods = event.Mods;
 pub const MouseButton = event.MouseButton;

@@ -454,6 +454,7 @@ pub const Window = struct {
             .factory = p.d2d_factory,
             .strokes = &p.strokes,
             .scale = self.scale(),
+            .device_generation = p.device_losses,
         };
         self.painting = true;
         self.handler.call(self, .{ .paint = &c });

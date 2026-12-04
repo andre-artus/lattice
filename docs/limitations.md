@@ -27,10 +27,12 @@ theme mode or the system theme changes, so edits to it don't last. You can still
 Supporting custom themes means letting the app supply its own light and dark `Theme`
 values, which the Ui would then switch between.
 
-**No images or icons.** Buttons, menu items, list rows, tree nodes and tabs show text
-only, and there is no image control. `gfx` has no bitmap type yet. A bitmap type has to
-be designed for all the planned backends (D2D, CoreGraphics, a software or Vulkan
-renderer) before the controls can use it.
+**No image control, and no icons in controls.** `lt.Image` and `Canvas.drawImage` exist,
+so a custom control can draw pictures, but buttons, menu items, list rows, tree nodes
+and tabs still show text only, and there is no ready-made image control. A gallery
+control (`TileView`) and an SVG view are being built; see the
+[design](design/images-and-tiles.md). Images are drawn from pixels only: there is no
+loader for PNG or JPEG files.
 
 ## Input
 
@@ -53,9 +55,9 @@ cm.attach(text_box.widget()); // the app destroys cm after the text box
 
 ## Programming model
 
-**Single-threaded.** Create and change widgets only on the thread that runs
-`platform.run()`. There is no call yet for posting work to the UI thread from another
-thread. `ui.post` defers work on the UI thread itself and is not thread-safe.
+**Widgets are single-threaded.** Create and change widgets only on the thread that runs
+`platform.run()`. Other threads hand work to it with `platform.postToUi`, which is
+thread-safe. `ui.post` defers work on the UI thread itself and is not.
 
 **No guide to writing your own controls.** A custom control embeds a `Widget` and
 implements a `core.VTable` (including destroy, measure, arrange, paint, event, describe
@@ -74,3 +76,5 @@ These used to be limitations:
   to them, so they had to outlive the switch.
 - `NumberBox` and `Slider` now respond to the mouse wheel while they have keyboard
   focus. When they don't have focus, the wheel still scrolls the page around them.
+- Other threads can now post work to the UI thread (`platform.postToUi`), and custom
+  controls can draw images (`lt.Image`, `Canvas.drawImage`).

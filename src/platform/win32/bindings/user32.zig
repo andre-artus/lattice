@@ -148,6 +148,9 @@ pub const WS_EX_TOOLWINDOW = 0x00000080;
 pub const WS_EX_NOACTIVATE = 0x08000000;
 pub const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
 pub const GWLP_USERDATA = -21;
+pub const WM_APP = 0x8000;
+/// The parent that makes a message-only window.
+pub const HWND_MESSAGE: HWND = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))));
 pub const SW_HIDE = 0;
 pub const SW_SHOWNOACTIVATE = 4;
 pub const SW_SHOW = 5;
@@ -231,6 +234,8 @@ pub extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) BOOL;
 pub extern "user32" fn GetMessageW(*MSG, ?HWND, u32, u32) callconv(.winapi) BOOL;
 pub extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
 pub extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
+pub extern "user32" fn PeekMessageW(*MSG, ?HWND, u32, u32, u32) callconv(.winapi) BOOL;
+pub const PM_REMOVE = 1;
 pub extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
 pub extern "user32" fn PostMessageW(HWND, u32, WPARAM, LPARAM) callconv(.winapi) BOOL;
 pub extern "user32" fn LoadCursorW(?HINSTANCE, usize) callconv(.winapi) ?HCURSOR;

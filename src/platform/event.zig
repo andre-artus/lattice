@@ -258,6 +258,35 @@ pub fn Event(comptime Canvas: type) type {
     };
 }
 
+/// Work for the UI thread, handed over from any thread with `Platform.postToUi`: a context
+/// pointer and a function. The context must stay valid until the task has run.
+pub const Task = struct {
+    ctx: ?*anyopaque,
+    func: *const fn (?*anyopaque) void,
+
+    /// A task calling `f(ctx)` with `ctx` typed.
+    pub fn of(comptime T: type, ctx: *T, comptime f: fn (*T) void) Task {
+        const S = struct {
+            fn thunk(p: ?*anyopaque) void {
+                f(@ptrCast(@alignCast(p.?)));
+            }
+        };
+        return .{ .ctx = ctx, .func = S.thunk };
+    }
+    /// A task calling `f()`.
+    pub fn fromFn(comptime f: fn () void) Task {
+        const S = struct {
+            fn thunk(_: ?*anyopaque) void {
+                f();
+            }
+        };
+        return .{ .ctx = null, .func = S.thunk };
+    }
+    pub fn run(self: Task) void {
+        self.func(self.ctx);
+    }
+};
+
 /// A window's event callback: a context pointer and a function.
 pub fn Handler(comptime Window: type, comptime Canvas: type) type {
     return struct {

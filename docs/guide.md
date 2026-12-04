@@ -333,6 +333,44 @@ them in custom controls.
 None of these calls paint right away. lattice collects the changes and paints once, on
 the next frame.
 
+### Work on other threads
+
+Widgets belong to the UI thread (the one that runs `platform.run()`). A worker thread
+hands its result back with `platform.postToUi(task)`, which may be called from any
+thread. The task runs on the UI thread during the next turn of the message loop, in the
+order tasks were posted, even when no window is open:
+
+```zig
+fn worker(app: *App) void {
+    app.result = computeSlowly(); // touch no widgets here
+    app.ui.platform.postToUi(.of(App, app, App.onDone)) catch {}; // fn (*App) void
+}
+fn onDone(self: *App) void {
+    self.status.setText("Done"); // on the UI thread again
+}
+```
+
+`postToUi` fails only when the system's message queue is full. `ui.post` is different:
+it defers work on the UI thread itself and must not be called from other threads.
+
+### Images
+
+`lt.Image` holds pixels to draw: premultiplied BGRA, the format of Direct2D and of
+qwire's renderer, so neither converts. Images are reference-counted (`retain`,
+`release`) and belong to the UI thread; a worker produces a plain pixel buffer and the
+UI thread wraps it with `Image.create` (copies) or `Image.adopt` (takes ownership).
+
+A custom control draws one in `paint`:
+
+```zig
+ctx.canvas.drawImage(self.image, w.contentRect(), .{ .fit = .contain }); // or .stretch, .cover, .center
+```
+
+The win32 backend copies the image to the GPU on its first draw and keeps the copy with
+the image; after a device loss it is copied again on the next draw. `dropNative` frees
+the GPU copy early, for images that scrolled far out of view. There is no image control
+yet (see [limitations](limitations.md)).
+
 ## 8. Keyboard: focus, access keys and shortcuts
 
 - **Tab and Shift+Tab** move between focusable controls in tree order. Disabled and
@@ -664,9 +702,9 @@ What lattice does not do yet, with workarounds, is listed in
 [limitations.md](limitations.md). In short:
 
 - Windows is the only real backend.
-- There are no custom themes, images or icons.
+- There are no custom themes, no image control and no icons in controls.
 - There is no drag and drop, and TextBox has no built-in context menu.
-- All UI work happens on one thread.
+- Widgets belong to the UI thread; other threads use `postToUi`.
 - There is no guide yet for writing your own controls.
 
 ## API reference

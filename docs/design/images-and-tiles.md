@@ -6,6 +6,8 @@ Status: agreed direction, 2026-12-04. Work is being built in the order given in
 Done so far:
 
 - `FlowPanel` (`src/controls/flowpanel.zig`).
+- `gfx.Image`, `Canvas.drawImage` and `platform.postToUi` (`src/gfx/image.zig`, both
+  backends). Differences from the sketch below are noted there.
 - All the qwire changes listed below (qwire commits `5044ede`..`a64cd9c`). Where the
   result differs from the original plan, the list says so.
 
@@ -41,21 +43,29 @@ pub const Image = struct {
     width: u32, // pixels
     height: u32,
     /// Premultiplied BGRA, rows of `width * 4` bytes: qwire's pixel format, so no conversion.
-    pixels: []const u8,
-    /// Backend cache handle (a GPU bitmap on win32); managed by the backend.
+    pixels: []u8, // owned
+    refs: u32 = 1,
+    /// Backend cache handle (a GPU bitmap on win32), the device generation it was made
+    /// on, and how to free it; managed by the backend.
     native: ?*anyopaque = null,
-    generation: u32 = 0,
+    native_generation: u32 = 0,
+    native_release: ?*const fn (*anyopaque) void = null,
     ...
     pub fn create(gpa, width, height, pixels) !*Image   // copies
     pub fn adopt(gpa, width, height, owned_pixels) !*Image
-    pub fn destroy(self)                                // releases the backend bitmap too
+    pub fn filled(gpa, width, height, bgra) !*Image     // placeholders, tests
+    pub fn retain(self) *Image
+    pub fn release(self)                                // the last one frees the GPU copy too
+    pub fn dropNative(self)                             // free the GPU copy early
 };
 ```
 
-`canvas.drawImage(img, dst: Rect, .{ .fit = .stretch | .contain | .cover | .none,
-.opacity = 1, .smooth = true })`. The win32 backend uploads to an `ID2D1Bitmap1` the first
-time an image is drawn, and keeps it with the image. Device loss drops every bitmap; each
-is uploaded again on its next draw. The headless backend records the draw command, so
+`canvas.drawImage(img, dst: Rect, .{ .fit = .stretch | .contain | .cover | .center,
+.opacity = 1, .smooth = true })`. `gfx.imagePlacement` computes the destination and
+source rectangles for a fit, so every backend crops and letterboxes alike. The win32 backend uploads to an `ID2D1Bitmap1` the first
+time an image is drawn, and keeps it with the image. After a device loss, each image is
+uploaded again on its next draw: the image remembers the device generation its copy was
+made on, and a copy from an older one is released then. The headless backend records the draw command, so
 tests can check which image went where.
 
 Images are reference-counted (`retain`/`release`), so the thumbnail cache, a TileView
@@ -65,10 +75,12 @@ on the UI thread. Worker threads produce plain pixel buffers, and the UI thread 
 
 ### postToUi
 
-`platform.postToUi(callback)` may be called from any thread. The callback runs on the UI
-thread during the next turn of the message loop. On win32 it is a locked queue plus
-`PostMessage` to a hidden message-only window, so it works even when no lattice window is
-open. The headless backend runs the queue when tests call `platform.runPosted()`.
+`platform.postToUi(task)` (a `platform.Task`: context pointer plus function) may be
+called from any thread. Tasks run on the UI thread during the next turn of the message
+loop, in posting order. On win32 it is a locked queue plus
+`PostMessage` to a hidden message-only window (one message per batch, not per task), so
+it works even when no lattice window is open. The headless backend runs the queue in
+`platform.run()`, or when tests call `platform.runPostedTasks()`.
 
 ### Native drawing hook
 
@@ -205,7 +217,7 @@ already takes one, so lattice only has to expose its own).
 
 ## Order of work
 
-1. lattice core: `FlowPanel` (done), `gfx.Image` + `drawImage`, `postToUi`.
+1. lattice core: `FlowPanel`, `gfx.Image` + `drawImage`, `postToUi` (all done).
 2. lattice core: `TileView`, tested with generated images in headless tests.
 3. qwire: size probe, fit helper, quality, cost, render limits, `renderInto` (done).
 4. lattice: native drawing hook; `lattice_svg` with `ThumbnailLoader` and `SvgView`; a
