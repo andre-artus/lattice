@@ -141,6 +141,12 @@ the standard control set, the DataGrid, and hardening; plus date and time picker
     empty text clears it. Down/Up step a day while closed.
   - `TimePicker`: an editable drop-down of times every `step` minutes that also takes any
     typed time ("930", "2:30 pm"). The list opens at the nearest time; Down/Up step along it.
+  - Grid cells: `CellValue` has `.date` and `.time`, shown in the user's format (or the
+    column's `Format.locale`), sorted after numbers and before text, copied as shown and read
+    back on paste. They edit with a `DatePicker` or `TimePicker` over the cell (Alt+Down for
+    the calendar or the list; a pick commits); `.auto` chooses them by value, and columns
+    whose cells may be empty say `.editor = .date` or `.time`. `Column.time_step` sets the
+    list's spacing.
 
 ## Use
 

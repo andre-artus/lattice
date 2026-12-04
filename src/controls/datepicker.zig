@@ -342,8 +342,14 @@ pub const DatePicker = struct {
     max: ?Date,
     locale: ?Locale,
     on_change: core.Callback(*DatePicker),
+    /// A day was picked in the calendar (after on_change, if it changed).
+    on_pick: core.Callback(*DatePicker) = .none,
+    /// The field lost keyboard focus (after reading what was typed).
+    on_blur: core.Callback(*DatePicker) = .none,
     /// The field shows text from before the locale was known (set at the next arrange).
     text_stale: bool = true,
+    /// The placeholder (the format hint) waits on the locale too.
+    hint_stale: bool = true,
     custom_placeholder: bool,
     buf: [40]u8 = undefined,
 
@@ -433,6 +439,13 @@ pub const DatePicker = struct {
         return self.popup.isOpen();
     }
 
+    /// Changes how dates are written and read (null: the user's regional settings).
+    pub fn setLocale(self: *DatePicker, l: ?Locale) void {
+        self.locale = l;
+        self.hint_stale = true;
+        self.showValue();
+    }
+
     fn loc(self: *const DatePicker) Locale {
         return localeOf(self.base.ui, self.locale);
     }
@@ -489,6 +502,7 @@ pub const DatePicker = struct {
         self.close();
         self.change(cal.selected);
         self.box.selectAll();
+        self.on_pick.call(self);
     }
 
     fn onSubmit(self: *DatePicker, _: *TextBox) void {
@@ -499,6 +513,7 @@ pub const DatePicker = struct {
     fn onBlur(self: *DatePicker, _: *TextBox) void {
         self.close();
         self.commitText();
+        self.on_blur.call(self);
     }
 
     fn onDismissed(self: *DatePicker, _: *core.Popup) void {
@@ -562,6 +577,9 @@ pub const DatePicker = struct {
         if (self.text_stale) {
             self.text_stale = false;
             if (self.value != null) self.showValue();
+        }
+        if (self.hint_stale) {
+            self.hint_stale = false;
             if (!self.custom_placeholder) {
                 var hint: [24]u8 = undefined;
                 self.box.setPlaceholder(formatHint(self.loc(), &hint)) catch {};

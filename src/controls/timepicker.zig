@@ -24,6 +24,10 @@ pub const TimePicker = struct {
     step: u16,
     locale: ?Locale,
     on_change: core.Callback(*TimePicker),
+    /// A time was chosen from the open list (after on_change, if it changed).
+    on_pick: core.Callback(*TimePicker) = .none,
+    /// The field lost keyboard focus (after reading what was typed).
+    on_blur: core.Callback(*TimePicker) = .none,
     /// The list and the text were made before the locale was known (redone at arrange).
     stale: bool = true,
     custom_placeholder: bool,
@@ -73,6 +77,7 @@ pub const TimePicker = struct {
             .on_opened = .of(TimePicker, self, onOpened),
             .layout = .{},
         });
+        self.combo.on_pick = .of(TimePicker, self, onPick);
         errdefer self.combo.base.destroy();
         const tb = self.combo.text_box.?;
         tb.on_submit = .of(TimePicker, self, onSubmit);
@@ -98,6 +103,28 @@ pub const TimePicker = struct {
 
     pub fn isOpen(self: *const TimePicker) bool {
         return self.combo.isOpen();
+    }
+
+    /// Changes the minutes between the times on the list (1–720).
+    pub fn setStep(self: *TimePicker, minutes: u16) void {
+        const s = std.math.clamp(minutes, 1, 720);
+        if (s == self.step) return;
+        self.step = s;
+        self.stale = true;
+        self.refresh();
+    }
+
+    /// Changes how times are written (null: the user's regional settings).
+    pub fn setLocale(self: *TimePicker, l: ?Locale) void {
+        self.locale = l;
+        self.stale = true;
+        self.refresh();
+    }
+
+    /// Builds the list and the text now if they wait on the locale (they're otherwise made
+    /// at the next layout), so text set afterwards stays.
+    pub fn prepare(self: *TimePicker) void {
+        if (self.stale) self.refresh();
     }
 
     fn loc(self: *const TimePicker) Locale {
@@ -177,7 +204,11 @@ pub const TimePicker = struct {
     fn onOpened(self: *TimePicker, combo: *ComboBox) void {
         const t = std.mem.trim(u8, combo.text(), &std.ascii.whitespace);
         const at = datetime.parseTime(t) orelse self.value orelse return;
-        combo.list.moveCurrent(self.nearestItem(at), .{});
+        combo.list.centerOn(self.nearestItem(at));
+    }
+
+    fn onPick(self: *TimePicker, _: *ComboBox) void {
+        self.on_pick.call(self);
     }
 
     fn onSubmit(self: *TimePicker, _: *TextBox) void {
@@ -188,6 +219,7 @@ pub const TimePicker = struct {
     fn onBlur(self: *TimePicker, _: *TextBox) void {
         self.combo.close();
         self.commitText();
+        self.on_blur.call(self);
     }
 
     /// Down/Up while closed: the next or previous time on the list.

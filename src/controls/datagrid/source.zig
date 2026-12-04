@@ -4,6 +4,10 @@
 
 const std = @import("std");
 const gfx = @import("../../gfx/root.zig");
+const datetime = @import("../../datetime.zig");
+pub const Date = datetime.Date;
+pub const Time = datetime.Time;
+pub const Locale = datetime.Locale;
 
 /// One cell's value. Text is borrowed: valid until the next call into the source.
 pub const CellValue = union(enum) {
@@ -12,23 +16,41 @@ pub const CellValue = union(enum) {
     int: i64,
     float: f64,
     boolean: bool,
+    date: Date,
+    time: Time,
 
-    /// The usual alignment for the value: numbers to the right, booleans centred.
+    /// The usual alignment for the value: numbers, dates and times to the right, booleans
+    /// centred.
     pub fn defaultAlign(v: CellValue) gfx.TextAlign {
         return switch (v) {
-            .int, .float => .trailing,
+            .int, .float, .date, .time => .trailing,
             .boolean => .center,
             .none, .text => .leading,
         };
     }
 
-    /// Kinds sort in this order: empty cells, booleans, numbers, text.
+    /// `rank` of text, the last kind.
+    pub const text_rank = 5;
+
+    /// Kinds sort in this order: empty cells, booleans, numbers, dates, times, text.
     pub fn rank(v: CellValue) u8 {
         return switch (v) {
             .none => 0,
             .boolean => 1,
             .int, .float => 2,
-            .text => 3,
+            .date => 3,
+            .time => 4,
+            .text => text_rank,
+        };
+    }
+
+    /// Dates as days since 1970-01-01 and times as minutes since midnight; null for the
+    /// other kinds.
+    pub fn ordinal(v: CellValue) ?i64 {
+        return switch (v) {
+            .date => |d| d.toDays(),
+            .time => |t| t.minutes(),
+            else => null,
         };
     }
 
@@ -37,6 +59,7 @@ pub const CellValue = union(enum) {
             .int => |i| @floatFromInt(i),
             .float => |f| f,
             .boolean => |b| if (b) 1 else 0,
+            .date, .time => @floatFromInt(v.ordinal().?),
             .none, .text => 0,
         };
     }
@@ -54,6 +77,7 @@ pub const CellValue = union(enum) {
                 if (a == .int and b == .int) break :blk std.math.order(a.int, b.int);
                 break :blk orderFloat(a.asFloat(), b.asFloat());
             },
+            .date, .time => std.math.order(a.ordinal().?, b.ordinal().?),
             .text => |s| orderText(s, b.text),
         };
     }
@@ -147,10 +171,20 @@ pub const DataSource = struct {
 
 /// Reads typed or pasted text as the same kind of value as `like` (the cell's current
 /// value): numbers (thousands separators allowed), booleans (the format's texts, true/false,
-/// yes/no, 1/0, ✓), or text. Empty text is `.none` for numbers. Null: not a valid value.
+/// yes/no, 1/0, ✓), dates and times (as `datetime.parseDate` and `parseTime` read them, in
+/// the format's locale; a partial date takes the rest from `like`), or text. Empty text is
+/// `.none` for numbers, dates and times. Null: not a valid value.
 pub fn parseValue(text: []const u8, like: CellValue, f: Format, buf: []u8) ?CellValue {
     const t = std.mem.trim(u8, text, &std.ascii.whitespace);
     switch (like) {
+        .date => |d| {
+            if (t.len == 0) return .none;
+            return .{ .date = datetime.parseDate(t, f.locale orelse .iso, d) orelse return null };
+        },
+        .time => {
+            if (t.len == 0) return .none;
+            return .{ .time = datetime.parseTime(t) orelse return null };
+        },
         .int, .float => {
             if (t.len == 0) return .none;
             // Drop thousands separators.
@@ -192,6 +226,9 @@ pub const Format = struct {
     grouping: bool = false,
     true_text: []const u8 = "Yes",
     false_text: []const u8 = "No",
+    /// How dates and times are written and read. The grid fills in the user's regional
+    /// settings when this is null; elsewhere null means ISO.
+    locale: ?Locale = null,
     /// Replaces the built-in formatting: return text in `buf` (or borrowed from elsewhere).
     custom: ?*const fn (value: CellValue, buf: []u8) []const u8 = null,
 };
@@ -203,6 +240,8 @@ pub fn formatValue(v: CellValue, f: Format, buf: []u8) []const u8 {
         .none => "",
         .text => |s| s,
         .boolean => |b| if (b) f.true_text else f.false_text,
+        .date => |d| datetime.formatDate(d, f.locale orelse .iso, buf),
+        .time => |tm| datetime.formatTime(tm, f.locale orelse .iso, buf),
         .int => |i| blk: {
             const s = std.fmt.bufPrint(buf, "{d}", .{i}) catch break :blk "#";
             break :blk if (f.grouping) group(s, buf) else s;
@@ -262,6 +301,10 @@ test "format values" {
     try std.testing.expectEqualStrings("3", formatValue(.{ .float = 3.2 }, .{ .decimals = 0 }, &buf));
     try std.testing.expectEqualStrings("Yes", formatValue(.{ .boolean = true }, .{}, &buf));
     try std.testing.expectEqualStrings("", formatValue(.none, .{}, &buf));
+    try std.testing.expectEqualStrings("2026-09-05", formatValue(.{ .date = .{ .year = 2026, .month = 9, .day = 5 } }, .{}, &buf));
+    try std.testing.expectEqualStrings("9/5/2026", formatValue(.{ .date = .{ .year = 2026, .month = 9, .day = 5 } }, .{ .locale = .en_us }, &buf));
+    try std.testing.expectEqualStrings("14:05", formatValue(.{ .time = .{ .hour = 14, .minute = 5 } }, .{}, &buf));
+    try std.testing.expectEqualStrings("2:05 PM", formatValue(.{ .time = .{ .hour = 14, .minute = 5 } }, .{ .locale = .en_us }, &buf));
 }
 
 test "parse values" {
@@ -277,6 +320,14 @@ test "parse values" {
     try std.testing.expect(!parseValue("no", .{ .boolean = true }, f, &buf).?.boolean);
     try std.testing.expect(parseValue("maybe", .{ .boolean = true }, f, &buf) == null);
     try std.testing.expectEqualStrings("hi", parseValue("hi", .{ .text = "" }, f, &buf).?.text);
+    const d = parseValue("2027-01-31", .{ .date = .{ .year = 2026, .month = 9, .day = 5 } }, f, &buf).?.date;
+    try std.testing.expect(d.eql(.{ .year = 2027, .month = 1, .day = 31 }));
+    const us = parseValue("3/4", .{ .date = .{ .year = 2026, .month = 9, .day = 5 } }, .{ .locale = .en_us }, &buf).?.date;
+    try std.testing.expect(us.eql(.{ .year = 2026, .month = 3, .day = 4 }));
+    try std.testing.expect(parseValue("31 Febtember", .{ .date = .{ .year = 2026, .month = 9, .day = 5 } }, f, &buf) == null);
+    try std.testing.expect(parseValue("", .{ .date = .{ .year = 2026, .month = 9, .day = 5 } }, f, &buf).? == .none);
+    try std.testing.expect(parseValue("930", .{ .time = .{ .hour = 0, .minute = 0 } }, f, &buf).?.time.eql(.{ .hour = 9, .minute = 30 }));
+    try std.testing.expect(parseValue("25:00", .{ .time = .{ .hour = 0, .minute = 0 } }, f, &buf) == null);
 }
 
 test "order values" {
@@ -286,4 +337,8 @@ test "order values" {
     try std.testing.expectEqual(std.math.Order.lt, o(.{ .text = "Banana" }, .{ .text = "banana" }));
     try std.testing.expectEqual(std.math.Order.lt, o(.none, .{ .int = -5 }));
     try std.testing.expectEqual(std.math.Order.gt, o(.{ .text = "1" }, .{ .int = 9 }));
+    try std.testing.expectEqual(std.math.Order.lt, o(.{ .date = .{ .year = 2025, .month = 12, .day = 31 } }, .{ .date = .{ .year = 2026, .month = 1, .day = 1 } }));
+    try std.testing.expectEqual(std.math.Order.lt, o(.{ .int = 99999 }, .{ .date = .{ .year = 1970, .month = 1, .day = 1 } }));
+    try std.testing.expectEqual(std.math.Order.lt, o(.{ .date = .{ .year = 2999, .month = 1, .day = 1 } }, .{ .time = .{ .hour = 0, .minute = 0 } }));
+    try std.testing.expectEqual(std.math.Order.gt, o(.{ .time = .{ .hour = 9, .minute = 1 } }, .{ .time = .{ .hour = 9, .minute = 0 } }));
 }

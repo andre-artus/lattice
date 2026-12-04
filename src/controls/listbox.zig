@@ -79,6 +79,8 @@ pub const ListBox = struct {
     hot: ?usize = null,
     pressed: ?usize = null,
     offset: f32 = 0,
+    /// Scroll the current row to the middle at the next arrange (see `centerOn`).
+    center_pending: bool = false,
     vbar: *ScrollBar,
     row_height: ?f32,
     visible_rows: usize,
@@ -234,6 +236,23 @@ pub const ListBox = struct {
         }
     }
 
+    /// Makes `i` the current row and scrolls it to the middle of the view (now, or once the
+    /// list is laid out), as a drop-down opening on its value does.
+    pub fn centerOn(self: *ListBox, i: usize) void {
+        self.moveCurrent(i, .{});
+        self.center_pending = true;
+        self.centerCurrent();
+    }
+
+    fn centerCurrent(self: *ListBox) void {
+        const c = self.current orelse return;
+        const view = self.viewHeight();
+        if (view <= 0) return;
+        self.center_pending = false;
+        const rh = self.rowHeight();
+        self.setOffset(@as(f32, @floatFromInt(c)) * rh - (view - rh) / 2);
+    }
+
     pub fn setOffset(self: *ListBox, y: f32) void {
         const max = @max(0, self.extent() - self.viewHeight());
         const v = std.math.clamp(if (self.base.ui) |ui| ui.snap(y) else y, 0, max);
@@ -341,6 +360,7 @@ pub const ListBox = struct {
         const b = w.localBounds();
         const t = ui.theme.scrollbar_size;
         self.vbar.base.arrange(ui, .{ .x = b.w - t - 1, .y = 1, .w = t, .h = b.h - 2 });
+        if (self.center_pending) self.centerCurrent();
         if (self.current) |c| self.ensureVisible(c);
     }
 

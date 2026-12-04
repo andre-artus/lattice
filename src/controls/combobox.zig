@@ -25,6 +25,8 @@ pub const ComboBox = struct {
     on_change: core.Callback(*ComboBox),
     on_blur: core.Callback(*ComboBox),
     on_opened: core.Callback(*ComboBox),
+    /// An item was chosen from the open list (after on_change, if it changed).
+    on_pick: core.Callback(*ComboBox) = .none,
     list: *ListBox,
     popup: core.Popup = undefined,
     text_box: ?*TextBox = null,
@@ -222,6 +224,7 @@ pub const ComboBox = struct {
         self.setSelected(idx);
         if (self.text_box) |tb| tb.selectAll();
         if (changed) self.on_change.call(self);
+        self.on_pick.call(self);
     }
 
     fn onPick(self: *ComboBox, list: *ListBox) void {

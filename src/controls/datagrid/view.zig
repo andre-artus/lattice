@@ -14,6 +14,7 @@ const std = @import("std");
 const src_mod = @import("source.zig");
 const DataSource = src_mod.DataSource;
 const CellValue = src_mod.CellValue;
+const Date = src_mod.Date;
 
 pub const SortDirection = enum {
     ascending,
@@ -238,6 +239,10 @@ pub const View = struct {
                         v.is_int = true;
                         v.num = @bitCast(i);
                     },
+                    .date, .time => {
+                        v.is_int = true;
+                        v.num = @bitCast(cv.ordinal().?);
+                    },
                     .text => |s| {
                         const len = @min(s.len, std.math.maxInt(u24));
                         if (text.items.len + len > std.math.maxInt(u32)) return error.TooMuchText;
@@ -356,7 +361,7 @@ fn groupKey(c: Column, v: Val) u64 {
     var h: std.hash.Wyhash = .init(v.rank);
     switch (v.rank) {
         0 => {},
-        3 => h.update(c.text[v.off..][0..v.len]),
+        CellValue.text_rank => h.update(c.text[v.off..][0..v.len]),
         else => {
             const x: f64 = if (v.is_int) @floatFromInt(@as(i64, @bitCast(v.num))) else v.num;
             h.update(std.mem.asBytes(&x));
@@ -373,15 +378,15 @@ const SortEntry = struct {
 /// A key whose order agrees with `Ctx.compare` (and the column's direction) wherever two
 /// keys differ; equal keys may still compare unequal in full.
 fn prefixOf(c: Column, v: Val) u64 {
-    const rank: u64 = @as(u64, v.rank) << 62;
+    const rank: u64 = @as(u64, v.rank) << 61;
     const body: u64 = switch (v.rank) {
         0 => 0,
-        3 => blk: {
+        CellValue.text_rank => blk: {
             // The first 7 bytes, lower-cased (orderText compares case-insensitively first).
             var k: u64 = 0;
             const t = c.text[v.off..][0..v.len];
             for (0..7) |i| k = (k << 8) | (if (i < t.len) std.ascii.toLower(t[i]) else 0);
-            break :blk k << 6;
+            break :blk k << 5;
         },
         else => blk: {
             // Ints go through f64 too: rounding is monotonic, so order is never reversed.
@@ -393,7 +398,7 @@ fn prefixOf(c: Column, v: Val) u64 {
                 const u: u64 = @bitCast(x);
                 break :blk2 if (u >> 63 == 1) ~u else u | (1 << 63);
             };
-            break :blk bits >> 2;
+            break :blk bits >> 3;
         },
     };
     const p = rank | body;
@@ -435,7 +440,7 @@ const ValKey = struct {
         var h: std.hash.Wyhash = .init(v.rank);
         switch (v.rank) {
             0 => {},
-            3 => h.update(self.text[v.off..][0..v.len]),
+            CellValue.text_rank => h.update(self.text[v.off..][0..v.len]),
             else => {
                 var x = Ctx.asFloat(v);
                 if (x == 0) x = 0; // -0 == +0
@@ -517,7 +522,7 @@ const Ctx = struct {
         if (x.rank != y.rank) return std.math.order(x.rank, y.rank);
         return switch (x.rank) {
             0 => .eq,
-            3 => src_mod.orderText(c.text[x.off..][0..x.len], c.text[y.off..][0..y.len]),
+            CellValue.text_rank => src_mod.orderText(c.text[x.off..][0..x.len], c.text[y.off..][0..y.len]),
             else => {
                 if (x.is_int and y.is_int) return std.math.order(@as(i64, @bitCast(x.num)), @as(i64, @bitCast(y.num)));
                 return src_mod.orderFloat(asFloat(x), asFloat(y));
@@ -683,6 +688,7 @@ fn refCompare(a: CellValue, b: CellValue) std.math.Order {
         .none => .eq,
         .boolean => std.math.order(@intFromBool(a.boolean), @intFromBool(b.boolean)),
         .text => src_mod.orderText(a.text, b.text),
+        .date, .time => std.math.order(a.ordinal().?, b.ordinal().?),
         else => if (a == .int and b == .int) std.math.order(a.int, b.int) else src_mod.orderFloat(a.asFloat(), b.asFloat()),
     };
 }
@@ -699,7 +705,7 @@ test "fast sort paths agree with a plain comparison sort" {
         for (&cols) |*c| c.* = try gpa.alloc(CellValue, n);
         defer for (cols) |c| gpa.free(c);
         for (0..n) |i| {
-            for (&cols, 0..) |c, f| c[i] = switch (r.uintLessThan(u8, if (f == 0) 8 else 4)) {
+            for (&cols, 0..) |c, f| c[i] = switch (r.uintLessThan(u8, if (f == 0) 10 else 4)) {
                 0 => .none,
                 1 => .{ .boolean = r.boolean() },
                 2, 3 => .{ .int = @as(i64, r.uintLessThan(u32, spread)) - @as(i64, spread / 2) },
@@ -708,7 +714,9 @@ test "fast sort paths agree with a plain comparison sort" {
                     1 => std.math.nan(f64),
                     else => @as(f64, @floatFromInt(r.uintLessThan(u32, spread))) / 4 - 3,
                 } },
-                else => .{ .text = words[r.uintLessThan(usize, @min(words.len, spread))] },
+                5, 6, 7 => .{ .text = words[r.uintLessThan(usize, @min(words.len, spread))] },
+                8 => .{ .date = Date.fromDays(@as(i64, r.uintLessThan(u32, spread)) - 20) },
+                else => .{ .time = .fromMinutes(r.uintLessThan(u32, @min(spread, 1440))) },
             };
         }
         var rows: MixedRows = .{ .vals = cols };

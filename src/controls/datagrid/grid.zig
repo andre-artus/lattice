@@ -17,7 +17,7 @@
 //! Editing (when the source has `setCell`): F2, Enter, a double click or typing opens an
 //! editor over the cell; Enter (down), Tab (right) or a click elsewhere commits, Escape
 //! cancels. Boolean cells show check boxes that Space or a click toggles; columns with
-//! `choices` edit through a drop-down list.
+//! `choices` edit through a drop-down list; dates and times through a date or time picker.
 //!
 //! Grouped by a field (`setGroupBy`), rows come in collapsible groups under header rows:
 //! click the chevron, double-click, Enter/Space or Left/Right.
@@ -32,6 +32,9 @@ const platform = @import("../../platform/root.zig");
 const ScrollBar = @import("../scrollbar.zig").ScrollBar;
 const TextBox = @import("../textbox.zig").TextBox;
 const ComboBox = @import("../combobox.zig").ComboBox;
+const DatePicker = @import("../datepicker.zig").DatePicker;
+const TimePicker = @import("../timepicker.zig").TimePicker;
+const datetime = @import("../../datetime.zig");
 const source_mod = @import("source.zig");
 const view_mod = @import("view.zig");
 const sel_mod = @import("selection.zig");
@@ -57,6 +60,11 @@ pub const Editor = enum {
     check,
     /// A drop-down list of the column's `choices`.
     choice,
+    /// A date field with a calendar drop-down (`.auto` picks it for dates).
+    date,
+    /// A time field with a drop-down of times every `time_step` minutes (`.auto` picks it
+    /// for times).
+    time,
     /// Not editable.
     none,
 };
@@ -77,6 +85,8 @@ pub const Column = struct {
     editor: Editor = .auto,
     /// For `.choice` (borrowed: must outlive the grid).
     choices: []const []const u8 = &.{},
+    /// For `.time`: minutes between the times on its list.
+    time_step: u16 = 30,
 };
 
 pub const DataGrid = struct {
@@ -92,6 +102,12 @@ pub const DataGrid = struct {
     hbar: *ScrollBar,
     editor: *TextBox,
     chooser: *ComboBox,
+    date_editor: *DatePicker,
+    time_editor: *TimePicker,
+    /// The user's regional settings, read once a frame (for dates and times).
+    locale_cache: ?datetime.Locale = null,
+    /// The locale the cached cell text was laid out in.
+    locale_cache_painted: ?datetime.Locale = null,
     row_height: ?f32,
     header_height: f32,
     gridlines: bool,
@@ -150,7 +166,7 @@ pub const DataGrid = struct {
 
     const Editing = struct {
         pos: CellPos,
-        kind: enum { text, choice },
+        kind: enum { text, choice, date, time },
     };
 
     const Drag = union(enum) {
@@ -208,6 +224,10 @@ pub const DataGrid = struct {
         errdefer editor.base.destroy();
         const chooser = try ComboBox.create(gpa, .{ .layout = .{} });
         errdefer chooser.base.destroy();
+        const date_editor = try DatePicker.create(gpa, .{ .layout = .{} });
+        errdefer date_editor.base.destroy();
+        const time_editor = try TimePicker.create(gpa, .{ .layout = .{} });
+        errdefer time_editor.base.destroy();
         self.* = .{
             .base = .init(&vtable, gpa, opts.layout),
             .source = opts.source,
@@ -215,6 +235,8 @@ pub const DataGrid = struct {
             .hbar = hbar,
             .editor = editor,
             .chooser = chooser,
+            .date_editor = date_editor,
+            .time_editor = time_editor,
             .row_height = opts.row_height,
             .header_height = opts.header_height,
             .gridlines = opts.gridlines,
@@ -234,13 +256,21 @@ pub const DataGrid = struct {
         errdefer self.view.deinit(gpa);
         try self.view.rebuild(gpa, self.source);
         // With room reserved, adding the children can't fail; from here the widget owns them.
-        try self.base.children.ensureTotalCapacity(gpa, 4);
+        try self.base.children.ensureTotalCapacity(gpa, 6);
         self.base.addChild(&editor.base) catch unreachable;
         self.base.addChild(&chooser.base) catch unreachable;
+        self.base.addChild(&date_editor.base) catch unreachable;
+        self.base.addChild(&time_editor.base) catch unreachable;
         self.base.addChild(&vbar.base) catch unreachable;
         self.base.addChild(&hbar.base) catch unreachable;
         editor.base.flags.visible = false;
         chooser.base.flags.visible = false;
+        date_editor.base.flags.visible = false;
+        time_editor.base.flags.visible = false;
+        date_editor.on_pick = .of(DataGrid, self, onDatePick);
+        date_editor.on_blur = .of(DataGrid, self, onDateBlur);
+        time_editor.on_pick = .of(DataGrid, self, onTimePick);
+        time_editor.on_blur = .of(DataGrid, self, onTimeBlur);
         editor.on_blur = .of(DataGrid, self, onEditorBlur);
         chooser.on_change = .of(DataGrid, self, onChoice);
         chooser.on_blur = .of(DataGrid, self, onChooserBlur);
@@ -314,7 +344,25 @@ pub const DataGrid = struct {
         std.debug.assert(buf.len >= 2 * DataSource.scratch_len);
         const half = buf.len / 2;
         const v = self.cellValue(row, col, buf[0..half]);
-        return source_mod.formatValue(v, self.columns.items[col].format, buf[half..]);
+        return source_mod.formatValue(v, self.formatOf(&self.columns.items[col]), buf[half..]);
+    }
+
+    /// The column's format, with the user's locale where it names none.
+    fn formatOf(self: *const DataGrid, col: *const Column) Format {
+        var f = col.format;
+        if (f.locale == null) f.locale = self.userLocale();
+        return f;
+    }
+
+    fn userLocale(self: *const DataGrid) datetime.Locale {
+        if (self.locale_cache) |l| return l;
+        if (self.base.ui) |u| return u.platform.locale();
+        return .iso;
+    }
+
+    fn today(self: *const DataGrid) datetime.Date {
+        if (self.base.ui) |u| return u.platform.now().date;
+        return .{ .year = 2000, .month = 1, .day = 1 };
     }
 
     // ------------------------------------------------------------ columns
@@ -925,7 +973,12 @@ pub const DataGrid = struct {
     fn editorFor(self: *const DataGrid, col: *const Column, v: CellValue) Editor {
         if (self.read_only or !self.source.canSet()) return .none;
         return switch (col.editor) {
-            .auto => if (v == .boolean) .check else .text,
+            .auto => switch (v) {
+                .boolean => .check,
+                .date => .date,
+                .time => .time,
+                else => .text,
+            },
             .choice => if (col.choices.len > 0) .choice else .text,
             else => col.editor,
         };
@@ -959,7 +1012,7 @@ pub const DataGrid = struct {
             .check => return self.store(p, .{ .boolean = !(v == .boolean and v.boolean) }, true),
             .text, .auto => {
                 var buf: [DataSource.scratch_len]u8 = undefined;
-                const text = initial orelse editText(v, col.format, &buf);
+                const text = initial orelse editText(v, self.formatOf(col), &buf);
                 self.editor.setText(text) catch return false;
                 self.editor.select(text.len, text.len);
                 self.editing = .{ .pos = p, .kind = .text };
@@ -970,7 +1023,7 @@ pub const DataGrid = struct {
             .choice => {
                 self.chooser.setItems(col.choices) catch return false;
                 var buf: [DataSource.scratch_len]u8 = undefined;
-                const text = source_mod.formatValue(v, col.format, &buf);
+                const text = source_mod.formatValue(v, self.formatOf(col), &buf);
                 var sel: ?usize = null;
                 for (col.choices, 0..) |c, i| if (std.mem.eql(u8, c, text)) {
                     sel = i;
@@ -983,6 +1036,33 @@ pub const DataGrid = struct {
                 ui.setFocus(&self.chooser.base);
                 ui.layoutIfNeeded();
                 self.chooser.open();
+            },
+            .date => {
+                const de = self.date_editor;
+                de.setLocale(col.format.locale);
+                de.setDate(if (v == .date) v.date else null);
+                if (initial) |t| de.box.setText(t) catch return false;
+                const n = de.box.text().len;
+                de.box.select(n, n);
+                self.editing = .{ .pos = p, .kind = .date };
+                de.base.setVisible(true);
+                self.revealCurrent();
+                ui.setFocus(&de.box.base);
+            },
+            .time => {
+                const te = self.time_editor;
+                te.setStep(col.time_step);
+                te.setLocale(col.format.locale);
+                te.prepare();
+                te.setTime(if (v == .time) v.time else null);
+                const tb = te.combo.text_box.?;
+                if (initial) |t| tb.setText(t) catch return false;
+                const n = tb.text().len;
+                tb.select(n, n);
+                self.editing = .{ .pos = p, .kind = .time };
+                te.base.setVisible(true);
+                self.revealCurrent();
+                ui.setFocus(&tb.base);
             },
             .none => unreachable,
         }
@@ -1000,6 +1080,8 @@ pub const DataGrid = struct {
                 self.endEdit();
                 break :blk true;
             },
+            .date => self.date_editor.box.text(),
+            .time => self.time_editor.combo.text(),
         };
         if (!self.storeText(e.pos, text, true)) return false;
         self.endEdit();
@@ -1022,16 +1104,44 @@ pub const DataGrid = struct {
         if (self.editing == null) return;
         self.editing = null; // first: the focus change below must not commit again
         if (self.base.ui) |ui| {
-            if (ui.focused == &self.editor.base or ui.focused == &self.chooser.base) ui.setFocus(&self.base);
+            if (ui.focused) |f| if (self.isEditorWidget(f)) ui.setFocus(&self.base);
         }
         self.chooser.close();
+        self.date_editor.close();
+        self.time_editor.combo.close();
         self.editor.base.setVisible(false);
         self.chooser.base.setVisible(false);
+        self.date_editor.base.setVisible(false);
+        self.time_editor.base.setVisible(false);
         self.base.invalidate();
     }
 
     fn onEditorBlur(self: *DataGrid, _: *TextBox) void {
         if (self.editing) |e| if (e.kind == .text) {
+            _ = self.commitOrCancel();
+        };
+    }
+
+    fn onDatePick(self: *DataGrid, _: *DatePicker) void {
+        if (self.editing) |e| if (e.kind == .date) {
+            _ = self.commitOrCancel();
+        };
+    }
+
+    fn onDateBlur(self: *DataGrid, _: *DatePicker) void {
+        if (self.editing) |e| if (e.kind == .date) {
+            _ = self.commitOrCancel();
+        };
+    }
+
+    fn onTimePick(self: *DataGrid, _: *TimePicker) void {
+        if (self.editing) |e| if (e.kind == .time) {
+            _ = self.commitOrCancel();
+        };
+    }
+
+    fn onTimeBlur(self: *DataGrid, _: *TimePicker) void {
+        if (self.editing) |e| if (e.kind == .time) {
             _ = self.commitOrCancel();
         };
     }
@@ -1056,6 +1166,7 @@ pub const DataGrid = struct {
             .boolean => |b| if (b) f.true_text else f.false_text,
             .int => |i| std.fmt.bufPrint(buf, "{d}", .{i}) catch "",
             .float => |x| std.fmt.bufPrint(buf, "{d}", .{x}) catch "",
+            .date, .time => source_mod.formatValue(v, f, buf),
         };
     }
 
@@ -1064,9 +1175,15 @@ pub const DataGrid = struct {
         const src_row = self.view.sourceRow(p.row) orelse return false;
         const col = &self.columns.items[p.col];
         var scratch: [DataSource.scratch_len]u8 = undefined;
-        const v = self.source.cell(src_row, col.field, &scratch);
+        var v = self.source.cell(src_row, col.field, &scratch);
+        // An empty cell reads text as its editor's kind of value.
+        if (v == .none) switch (self.editorFor(col, v)) {
+            .date => v = .{ .date = self.today() },
+            .time => v = .{ .time = .{ .hour = 0, .minute = 0 } },
+            else => {},
+        };
         var buf: [DataSource.scratch_len]u8 = undefined;
-        const parsed = source_mod.parseValue(text, v, col.format, &buf) orelse return false;
+        const parsed = source_mod.parseValue(text, v, self.formatOf(col), &buf) orelse return false;
         return self.store(p, parsed, notify);
     }
 
@@ -1212,7 +1329,7 @@ pub const DataGrid = struct {
         var scratch: [DataSource.scratch_len]u8 = undefined;
         var fbuf: [DataSource.scratch_len]u8 = undefined;
         const v = value orelse self.source.cell(src_row, col.field, &scratch);
-        const text = source_mod.formatValue(v, col.format, &fbuf);
+        const text = source_mod.formatValue(v, self.formatOf(col), &fbuf);
         const layout = gfx.TextLayout.init(ui.textSystem(), text, ui.theme.body, .{
             .max_width = width,
             .ellipsis = true,
@@ -1325,7 +1442,12 @@ pub const DataGrid = struct {
         // The editor sits on its cell.
         if (self.editing) |e| {
             const r = self.cellRect(e.pos);
-            const ed: *Widget = if (e.kind == .text) &self.editor.base else &self.chooser.base;
+            const ed: *Widget = switch (e.kind) {
+                .text => &self.editor.base,
+                .choice => &self.chooser.base,
+                .date => &self.date_editor.base,
+                .time => &self.time_editor.base,
+            };
             _ = ed.measure(ui, r.size());
             ed.arrange(ui, r);
         }
@@ -1337,6 +1459,14 @@ pub const DataGrid = struct {
         const c = ctx.canvas;
         const b = w.localBounds();
         self.frame +%= 1;
+        // The user's locale, read once a frame; cached cell text is redone when it changes.
+        self.locale_cache = null;
+        const loc = self.userLocale();
+        if (self.locale_cache_painted == null or !std.meta.eql(self.locale_cache_painted.?, loc)) {
+            self.clearCache();
+            self.locale_cache_painted = loc;
+        }
+        self.locale_cache = loc;
         if (!self.cache_style.eql(t.body)) {
             self.clearCache();
             self.cache_style = t.body;
@@ -1538,7 +1668,7 @@ pub const DataGrid = struct {
             var fbuf: [DataSource.scratch_len]u8 = undefined;
             const first_row = self.view.order.items[g.start];
             const v = self.source.cell(first_row, gf, &scratch);
-            const fmt: Format = if (gcol) |ci| self.columns.items[ci].format else .{};
+            const fmt: Format = if (gcol) |ci| self.formatOf(&self.columns.items[ci]) else .{ .locale = self.userLocale() };
             var value_text = source_mod.formatValue(v, fmt, &fbuf);
             if (value_text.len == 0) value_text = "(blank)";
             const title = if (gcol) |ci| self.columns.items[ci].title else "Group";
@@ -1639,7 +1769,32 @@ pub const DataGrid = struct {
 
     /// The event's target is the editor or the choice list (or inside them).
     fn targetIsEditor(self: *const DataGrid, ctx: *const core.EventContext) bool {
-        return self.editor.base.isAncestorOrSelf(ctx.target) or self.chooser.base.isAncestorOrSelf(ctx.target);
+        return self.isEditorWidget(ctx.target);
+    }
+
+    /// `w` is one of the cell editors or inside one.
+    fn isEditorWidget(self: *const DataGrid, w: *const Widget) bool {
+        return self.editor.base.isAncestorOrSelf(w) or self.chooser.base.isAncestorOrSelf(w) or
+            self.date_editor.base.isAncestorOrSelf(w) or self.time_editor.base.isAncestorOrSelf(w);
+    }
+
+    /// The editor's own drop-down (calendar, list) is open.
+    fn editorDropDownOpen(self: *const DataGrid) bool {
+        const e = self.editing orelse return false;
+        return switch (e.kind) {
+            .text => false,
+            .choice => self.chooser.isOpen(),
+            .date => self.date_editor.isOpen(),
+            .time => self.time_editor.isOpen(),
+        };
+    }
+
+    /// Kinds of cell that Enter, F2 or a double click open an editor on.
+    fn opensEditor(kind: Editor) bool {
+        return switch (kind) {
+            .text, .choice, .date, .time => true,
+            else => false,
+        };
     }
 
     fn event(w: *Widget, ctx: *core.EventContext, e: core.Event) void {
@@ -1737,7 +1892,7 @@ pub const DataGrid = struct {
                     self.drag = .none;
                 } else if (pd.clicks == 2) {
                     self.drag = .none;
-                    if (kind == .text or kind == .choice) {
+                    if (opensEditor(kind)) {
                         _ = self.beginEdit(p, null);
                     } else self.on_activate.call(self);
                 } else if (was_current and kind == .choice and pd.mods.only(.none)) {
@@ -1794,12 +1949,15 @@ pub const DataGrid = struct {
         const e = self.editing orelse return;
         switch (k.key) {
             .escape => {
+                // An open calendar or time list closes first (a choice list's edit is
+                // over at once: there's nothing typed to keep).
+                if (e.kind != .choice and self.editorDropDownOpen()) return;
                 self.cancelEdit();
                 ctx.handle();
             },
             .enter => {
-                // An open choice list picks its highlighted item itself.
-                if (e.kind == .choice and self.chooser.isOpen()) return;
+                // An open drop-down picks its highlighted item itself.
+                if (self.editorDropDownOpen()) return;
                 ctx.handle();
                 if (!self.commitEdit()) return;
                 const n = self.rowCount();
@@ -1885,7 +2043,7 @@ pub const DataGrid = struct {
             .enter => if (plain and has) {
                 ctx.handle();
                 const kind = self.editorAt(cur);
-                if (kind == .text or kind == .choice) {
+                if (opensEditor(kind)) {
                     _ = self.beginEdit(cur, null);
                 } else self.on_activate.call(self);
             },
@@ -1907,7 +2065,7 @@ pub const DataGrid = struct {
         if (cp < 0x20 or cp == 0x7f) return;
         const cur = self.current orelse return;
         switch (self.editorAt(cur)) {
-            .text => {
+            .text, .date, .time => {
                 var buf: [4]u8 = undefined;
                 const len = std.unicode.utf8Encode(cp, &buf) catch return;
                 if (self.beginEdit(cur, buf[0..len])) ctx.handle();

@@ -5,7 +5,8 @@
 //! (double-click to fit), drag a header to move it. Cells: click, Shift+click, Ctrl+click
 //! or drag to select; Ctrl+C / Ctrl+V copy and paste tab-separated text (spreadsheets
 //! understand it). F2, Enter, a double click or typing edits; Enter or Tab commits, Escape
-//! cancels. City picks from a list, Active is a check box (Space toggles). Group by a column
+//! cancels. City picks from a list, Joined from a calendar (Alt+Down), Starts from a list of
+//! times; Active is a check box (Space toggles). Group by a column
 //! and freeze the first columns from the toolbar.
 //!
 //! Sorting and grouping read the whole column, so build with -Doptimize=ReleaseFast for
@@ -18,7 +19,7 @@ const first_names = [_][]const u8{ "Ada", "Ben", "Chloe", "Dmitri", "Elif", "Far
 const last_names = [_][]const u8{ "Abara", "Berg", "Castillo", "Dube", "Eriksen", "Fontaine", "Gupta", "Haddad", "Ito", "Jansen", "Kowalski", "Lindqvist", "Moreau", "Nakamura", "Okafor", "Petrov", "Quispe", "Rossi", "Silva", "Tanaka", "Uysal", "Varga", "Weber", "Xu", "Yilmaz", "Zulu" };
 const cities = [_][]const u8{ "Amsterdam", "Bogotá", "Cape Town", "Dublin", "Edmonton", "Florence", "Gdańsk", "Hanoi", "Istanbul", "Johannesburg", "Kyoto", "Lagos", "Montréal", "Nairobi", "Oslo", "Porto", "Quito", "Reykjavík", "São Paulo", "Tbilisi", "Utrecht", "Valparaíso", "Wellington", "Xi'an", "Yokohama", "Zürich" };
 
-const Field = enum(usize) { id, name, city, joined, orders, balance, active };
+const Field = enum(usize) { id, name, city, joined, starts, orders, balance, active };
 
 /// A million rows, computed on demand, with edits kept in a map on top.
 const People = struct {
@@ -26,7 +27,7 @@ const People = struct {
     count: usize = 1_000_000,
     edits: std.AutoHashMapUnmanaged(u64, Stored) = .empty,
 
-    const Stored = union(enum) { none, text: []u8, int: i64, float: f64, boolean: bool };
+    const Stored = union(enum) { none, text: []u8, int: i64, float: f64, boolean: bool, date: lt.Date, time: lt.Time };
 
     fn deinit(self: *People) void {
         var it = self.edits.valueIterator();
@@ -56,6 +57,8 @@ const People = struct {
             .int => |i| .{ .int = i },
             .float => |f| .{ .float = f },
             .boolean => |b| .{ .boolean = b },
+            .date => |x| .{ .date = x },
+            .time => |x| .{ .time = x },
         };
         const h = mix(row, field);
         return switch (@as(Field, @enumFromInt(field))) {
@@ -65,11 +68,10 @@ const People = struct {
                 last_names[(h >> 16) % last_names.len],
             }) catch "" },
             .city => .{ .text = cities[h % cities.len] },
-            .joined => .{ .text = std.fmt.bufPrint(scratch, "{d}-{d:0>2}-{d:0>2}", .{
-                2000 + h % 27,
-                1 + (h >> 8) % 12,
-                1 + (h >> 16) % 28,
-            }) catch "" },
+            // A day between 2000-01-01 and the end of 2026.
+            .joined => .{ .date = lt.Date.fromDays(10957 + @as(i64, @intCast(h % 9862))) },
+            // Shifts start on the quarter hour between 06:00 and 21:45.
+            .starts => .{ .time = lt.Time.fromMinutes(6 * 60 + 15 * @as(i64, @intCast(h % 64))) },
             .orders => .{ .int = @intCast(h % 500) },
             .balance => .{ .float = @as(f64, @floatFromInt(@as(i64, @intCast(h % 2_000_000)) - 500_000)) / 100 },
             .active => .{ .boolean = h % 3 != 0 },
@@ -79,7 +81,13 @@ const People = struct {
     pub fn setCell(self: *People, row: usize, field: usize, value: lt.CellValue) bool {
         const stored: Stored = switch (@as(Field, @enumFromInt(field))) {
             .id => return false,
-            .name, .joined => switch (value) {
+            .joined => switch (value) {
+                .date => |x| .{ .date = x },
+                .none => .none,
+                else => return false,
+            },
+            .starts => if (value == .time) .{ .time = value.time } else return false,
+            .name => switch (value) {
                 .text => |s| .{ .text = self.gpa.dupe(u8, s) catch return false },
                 .none => .none,
                 else => return false,
@@ -213,7 +221,8 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
             .{ .title = "#", .field = @intFromEnum(Field.id), .width = 90, .format = .{ .grouping = true }, .editor = .none },
             .{ .title = "Name", .field = @intFromEnum(Field.name), .width = 180 },
             .{ .title = "City", .field = @intFromEnum(Field.city), .width = 140, .editor = .choice, .choices = &cities },
-            .{ .title = "Joined", .field = @intFromEnum(Field.joined), .width = 110 },
+            .{ .title = "Joined", .field = @intFromEnum(Field.joined), .width = 140, .editor = .date },
+            .{ .title = "Starts", .field = @intFromEnum(Field.starts), .width = 90, .time_step = 15 },
             .{ .title = "Orders", .field = @intFromEnum(Field.orders), .width = 90 },
             .{ .title = "Balance", .field = @intFromEnum(Field.balance), .width = 130, .format = .{ .decimals = 2, .grouping = true } },
             .{ .title = "Active", .field = @intFromEnum(Field.active), .width = 80 },
