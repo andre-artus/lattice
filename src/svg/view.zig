@@ -4,6 +4,10 @@
 //!
 //! The drawing is played through Direct2D with `Canvas.native`, and built again for the
 //! light or dark theme when the app's theme changes (without parsing again).
+//!
+//! `load` reads, parses and builds the file on a worker thread; the current picture stays
+//! until the new one is ready (or "Loading…" shows if there is none), and a newer `load`
+//! supersedes one still running. `on_load` reports the outcome.
 
 const std = @import("std");
 const lt = @import("lattice");
@@ -30,6 +34,11 @@ pub const SvgView = struct {
     /// Shown while there is no picture.
     placeholder: []const u8,
     on_zoom: lt.Callback(*SvgView),
+    on_load: lt.Callback(*SvgView),
+    platform: ?*lt.Platform,
+    /// Loads whose worker hasn't been joined yet; the last one started is `current`.
+    loads: std.ArrayList(*Load) = .empty,
+    current: ?*Load = null,
 
     pub const Options = struct {
         /// A shared qwire context (fonts, image decoding); null makes one for this view.
@@ -39,6 +48,11 @@ pub const SvgView = struct {
         placeholder: []const u8 = "",
         /// The zoom or pan changed.
         on_zoom: lt.Callback(*SvgView) = .none,
+        /// A `load` finished: the picture is showing, or `failure` says why not.
+        on_load: lt.Callback(*SvgView) = .none,
+        /// For posting load results to the UI thread; null uses the Ui's once the view
+        /// is in a window.
+        platform: ?*lt.Platform = null,
         layout: lt.Layout = .{},
     };
 
@@ -71,6 +85,8 @@ pub const SvgView = struct {
             .fit = opts.fit,
             .placeholder = opts.placeholder,
             .on_zoom = opts.on_zoom,
+            .on_load = opts.on_load,
+            .platform = opts.platform,
         };
         self.base.flags.focusable = true;
         return self;
@@ -80,21 +96,35 @@ pub const SvgView = struct {
         return &self.base;
     }
 
-    /// Reads and shows the file at `path` (parsed on this thread). On failure the view
-    /// shows why, and the error is returned too.
+    /// Starts reading and showing the file at `path` on a worker thread (`io` must be
+    /// usable from other threads, as `std.process.Init.io` is). Errors here are about
+    /// starting the work; a file that can't be shown ends in `on_load` with `failure` set.
     pub fn load(self: *SvgView, io: std.Io, path: []const u8) !void {
         const gpa = self.base.gpa;
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20)) catch |e| {
-            self.fail(e);
-            return e;
-        };
-        defer gpa.free(bytes);
-        try self.setBytes(bytes);
+        const platform = self.platform orelse (self.base.ui orelse return error.NoPlatform).platform;
+        self.supersede();
+        const job = try gpa.create(Load);
+        errdefer gpa.destroy(job);
+        const owned = try gpa.dupe(u8, path);
+        errdefer gpa.free(owned);
+        try self.loads.ensureUnusedCapacity(gpa, 1);
+        const dark = self.isDark();
+        job.* = .{ .gpa = gpa, .platform = platform, .view = self, .io = io, .ctx = self.ctx, .path = owned, .theme = self.themeFor(dark), .dark = dark };
+        job.thread = try std.Thread.spawn(.{}, Load.run, .{job});
+        self.loads.appendAssumeCapacity(job);
+        self.current = job;
+        self.base.invalidate();
     }
 
-    /// Shows SVG markup (copied as parsed).
+    /// A load is running.
+    pub fn isLoading(self: *const SvgView) bool {
+        return self.current != null;
+    }
+
+    /// Shows SVG markup now, parsed on this thread (supersedes a running `load`).
     pub fn setBytes(self: *SvgView, bytes: []const u8) !void {
         const gpa = self.base.gpa;
+        self.supersede();
         var doc = qsvg.Document.parse(gpa, bytes, .{}) catch |e| {
             self.fail(e);
             return e;
@@ -108,8 +138,46 @@ pub const SvgView = struct {
         };
     }
 
-    /// Shows nothing (the placeholder).
+    /// The running load, if any, is no longer wanted: its build stops early and its
+    /// result is dropped.
+    fn supersede(self: *SvgView) void {
+        if (self.current) |c| c.cancel.store(true, .release);
+        self.current = null;
+    }
+
+    /// A worker finished (on the UI thread, from Load.finish).
+    fn loaded(self: *SvgView, job: *Load) void {
+        for (self.loads.items, 0..) |l, i| if (l == job) {
+            _ = self.loads.swapRemove(i);
+            break;
+        };
+        if (self.current != job) return job.destroy(); // superseded
+        self.current = null;
+        if (job.failure) |e| {
+            self.fail(e);
+        } else {
+            self.clearPicture();
+            self.doc = job.doc;
+            self.drawing = job.drawing;
+            job.doc = null;
+            job.drawing = null;
+            self.built_dark = job.dark;
+            // The theme changed while it was loading.
+            if (self.built_dark != self.isDark()) self.rebuild() catch {};
+            self.resetView();
+        }
+        job.destroy();
+        self.base.invalidateLayout();
+        self.on_load.call(self);
+    }
+
+    /// Shows nothing (the placeholder) and stops a running load.
     pub fn clear(self: *SvgView) void {
+        self.supersede();
+        self.clearPicture();
+    }
+
+    fn clearPicture(self: *SvgView) void {
         if (self.drawing) |*d| d.deinit();
         if (self.doc) |*d| d.deinit();
         self.drawing = null;
@@ -169,15 +237,18 @@ pub const SvgView = struct {
         return if (self.base.ui) |ui| ui.theme.is_dark else false;
     }
 
-    fn rebuild(self: *SvgView) !void {
-        const doc = &(self.doc orelse return);
-        const dark = self.isDark();
+    fn themeFor(self: *const SvgView, dark: bool) qsvg.Theme {
         const text = if (self.base.ui) |ui| ui.theme.text else lt.Color.hex(0x000000);
-        const theme: qsvg.Theme = .{
+        return .{
             .color_scheme = if (dark) .dark else .light,
             .current_color = .{ .r = text.r, .g = text.g, .b = text.b, .a = text.a },
         };
-        const d = try doc.build(self.base.gpa, self.ctx, .{ .theme = theme, .viewport = doc.intrinsicSize() });
+    }
+
+    fn rebuild(self: *SvgView) !void {
+        const doc = &(self.doc orelse return);
+        const dark = self.isDark();
+        const d = try doc.build(self.base.gpa, self.ctx, .{ .theme = self.themeFor(dark), .viewport = doc.intrinsicSize() });
         if (self.drawing) |*old| old.deinit();
         self.drawing = d;
         self.built_dark = dark;
@@ -185,7 +256,7 @@ pub const SvgView = struct {
     }
 
     fn fail(self: *SvgView, e: anyerror) void {
-        self.clear();
+        self.clearPicture();
         self.failure = std.fmt.allocPrint(self.base.gpa, "Can't show this file: {s}", .{@errorName(e)}) catch null;
         self.base.invalidate();
     }
@@ -196,7 +267,24 @@ pub const SvgView = struct {
         const self = w.as(SvgView);
         const gpa = w.gpa;
         self.on_zoom = .none;
+        self.on_load = .none;
         self.clear();
+        // Workers use the context (perhaps ours): wait for them. Each has posted its
+        // finish task by now; it frees the load when it runs, so run it now.
+        var platform: ?*lt.Platform = null;
+        for (self.loads.items) |job| {
+            job.cancel.store(true, .release);
+            job.thread.join();
+            if (job.post_failed.load(.acquire)) {
+                job.destroy(); // no finish task is coming
+                continue;
+            }
+            job.joined = true;
+            job.view = null;
+            platform = job.platform;
+        }
+        self.loads.deinit(gpa);
+        if (platform) |p| p.runPostedTasks();
         if (self.owns_ctx) {
             self.ctx.deinit();
             gpa.destroy(self.ctx);
@@ -229,7 +317,7 @@ pub const SvgView = struct {
             const dc: *qwin.d2d.DeviceContext = @ptrCast(@alignCast(n.context));
             d.draw(dc, self.transform().then(outer)) catch {};
         } else {
-            const msg = if (self.failure) |f| f else self.placeholder;
+            const msg = if (self.failure) |f| f else if (self.current != null) "Loading…" else self.placeholder;
             if (msg.len > 0) {
                 var layout = lt.TextLayout.init(ctx.ui.textSystem(), msg, ctx.theme.body, .{ .max_width = r.w, .max_height = r.h, .align_x = .center, .align_y = .center, .wrap = true }) catch return;
                 defer layout.deinit();
@@ -290,5 +378,62 @@ pub const SvgView = struct {
         const self = w.as(SvgView);
         const name = if (self.doc) |*d| d.title() orelse "" else "";
         return .{ .role = .image, .name = name };
+    }
+};
+
+/// One `load`: a worker thread reads, parses and builds; the result is applied on the UI
+/// thread. Outlives the view if the view is destroyed meanwhile (then `view` is null).
+const Load = struct {
+    gpa: std.mem.Allocator,
+    platform: *lt.Platform,
+    view: ?*SvgView,
+    io: std.Io,
+    ctx: *qsvg.Context,
+    path: []u8,
+    theme: qsvg.Theme,
+    dark: bool,
+    cancel: std.atomic.Value(bool) = .init(false),
+    thread: std.Thread = undefined,
+    /// The view joined the thread already (when it was destroyed).
+    joined: bool = false,
+    post_failed: std.atomic.Value(bool) = .init(false),
+    doc: ?qsvg.Document = null,
+    drawing: ?qsvg.Drawing = null,
+    failure: ?anyerror = null,
+
+    fn run(job: *Load) void {
+        const com = qwin.base.CoInitializeEx(null, qwin.base.COINIT_MULTITHREADED); // WIC, for <image>
+        defer if (qwin.base.succeeded(com)) qwin.base.CoUninitialize();
+        job.work() catch |e| {
+            job.failure = e;
+        };
+        // If posting fails (the message queue is full), the finish task never runs: the
+        // view frees the load when it is destroyed. The load shows as running until then.
+        job.platform.postToUi(.of(Load, job, finish)) catch job.post_failed.store(true, .release);
+    }
+
+    fn work(job: *Load) !void {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(job.io, job.path, job.gpa, .limited(64 << 20));
+        defer job.gpa.free(bytes);
+        if (job.cancel.load(.acquire)) return error.Canceled;
+        var doc = try qsvg.Document.parse(job.gpa, bytes, .{});
+        errdefer doc.deinit();
+        if (job.cancel.load(.acquire)) return error.Canceled;
+        job.drawing = try doc.build(job.gpa, job.ctx, .{ .theme = job.theme, .viewport = doc.intrinsicSize(), .cancel = &job.cancel });
+        job.doc = doc;
+    }
+
+    /// On the UI thread.
+    fn finish(job: *Load) void {
+        if (!job.joined) job.thread.join(); // it is just returning
+        job.joined = true;
+        if (job.view) |v| v.loaded(job) else job.destroy();
+    }
+
+    fn destroy(job: *Load) void {
+        if (job.drawing) |*d| d.deinit();
+        if (job.doc) |*d| d.deinit();
+        job.gpa.free(job.path);
+        job.gpa.destroy(job);
     }
 };

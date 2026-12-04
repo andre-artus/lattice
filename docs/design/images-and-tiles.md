@@ -151,8 +151,11 @@ Shows one SVG as vectors through the native hook: `Drawing.draw` runs in `paint`
 fit modes, zoom (wheel, around the pointer) and pan (drag), and rebuilds without re-parsing
 when the theme changes.
 
-As built: `load` parses on the UI thread, which is fast enough for typical files; a
-worker-thread load (with the view showing the thumbnail meanwhile) is a later step.
+As built: `load` reads, parses and builds on a worker thread (one per load, joined when
+its result is applied). A newer load sets the older one's cancel flag, so its build stops
+early and its result is dropped; destroying the view waits for running workers, since
+they share its qwire context. The old picture stays up meanwhile (or "Loading…" if
+there is none); showing the thumbnail in the meantime is a possible refinement.
 Diagnostics are not surfaced yet.
 
 ### ThumbnailLoader

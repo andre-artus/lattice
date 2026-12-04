@@ -217,6 +217,64 @@ test "svg view fits the picture and zooms around a point" {
     try expect(view.drawing == null and view.failure != null);
 }
 
+const Loads = struct {
+    n: usize = 0,
+    fn on(self: *Loads, _: *SvgView) void {
+        self.n += 1;
+    }
+    fn atLeastOne(self: *Loads) bool {
+        return self.n > 0;
+    }
+};
+
+test "svg view loads on a worker; a newer load wins; failures say why" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    var files = try Files.init();
+    defer files.deinit();
+    var platform: lt.Platform = undefined;
+    try platform.init(gpa, .{ .software = true });
+    defer platform.deinit();
+    var loads: Loads = .{};
+    const view = try SvgView.create(gpa, .{ .platform = &platform, .on_load = .of(Loads, &loads, Loads.on) });
+    defer view.base.destroy();
+    var b1: [512]u8 = undefined;
+    var b2: [512]u8 = undefined;
+
+    // Two loads back to back: only the second is shown, and reported once.
+    try view.load(io, files.path(&b1, "costly.svg"));
+    try view.load(io, files.path(&b2, "plain.svg"));
+    try expect(view.isLoading());
+    try pumpUntil(&platform, &loads, Loads.atLeastOne);
+    try pumpUntil(&platform, view, struct {
+        fn f(v: *SvgView) bool {
+            return v.loads.items.len == 0;
+        }
+    }.f);
+    try expectEqual(@as(usize, 1), loads.n);
+    try expect(!view.isLoading());
+    try expectEqual([2]f32{ 200, 100 }, view.pictureSize().?);
+
+    // A missing file: the picture goes, the reason shows.
+    loads.n = 0;
+    try view.load(io, files.path(&b1, "missing.svg"));
+    try pumpUntil(&platform, &loads, Loads.atLeastOne);
+    try expect(view.pictureSize() == null);
+    try expect(std.mem.indexOf(u8, view.failure.?, "FileNotFound") != null);
+}
+
+test "destroying an svg view with loads running frees them" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    var files = try Files.init();
+    defer files.deinit();
+    var platform: lt.Platform = undefined;
+    try platform.init(gpa, .{ .software = true });
+    defer platform.deinit();
+    const view = try SvgView.create(gpa, .{ .platform = &platform });
+    var b1: [512]u8 = undefined;
+    for (0..3) |_| try view.load(io, files.path(&b1, "costly.svg"));
+    view.base.destroy(); // the testing allocator reports any leak
+}
+
 /// The drawing point that `m` puts at `p` (no rotation or skew).
 fn invert(m: qsvg.Matrix, p: lt.Point) lt.Point {
     return .{ .x = (p.x - m.e) / m.a, .y = (p.y - m.f) / m.d };

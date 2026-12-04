@@ -542,8 +542,11 @@ fn visible(self: *App, on_screen: lt.TileRange, prefetch: lt.TileRange) void {
 - `setTheme` builds for the light or dark scheme from then on; `budget_bytes` caps the
   cache. `io` must be usable from other threads, as `std.process.Init.io` is.
 
-**`SvgView`** shows one SVG as vectors, sharp at any zoom: `view.load(io, path)` or
-`view.setBytes(markup)`. It fits the picture (`fit`, default `.contain`); the wheel zooms
+**`SvgView`** shows one SVG as vectors, sharp at any zoom. `view.load(io, path)` reads,
+parses and builds the file on a worker thread: the current picture stays until the new
+one is ready, a newer `load` supersedes one still running, and `on_load` reports the
+outcome (`pictureSize()`, or `failure` with the reason). `view.setBytes(markup)` shows
+markup at once. It fits the picture (`fit`, default `.contain`); the wheel zooms
 around the pointer, dragging pans, and a double click, Home or 0 fits again (+ and -
 zoom too). It follows the app's light or dark theme. Several views can share one
 `qwire.Context` (`.context`).

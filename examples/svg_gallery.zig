@@ -118,9 +118,15 @@ const App = struct {
     fn onSelect(self: *App, tv: *lt.TileView) void {
         const i = tv.selectedIndex() orelse return;
         const path = self.paths.items[i];
-        self.view.load(self.io, path) catch {};
-        const size = self.view.pictureSize() orelse return self.setStatus("{s}", .{std.fs.path.basename(path)});
-        self.setStatus("{s} · {d:.0} × {d:.0}", .{ std.fs.path.basename(path), size[0], size[1] });
+        self.view.load(self.io, path) catch |e| return self.setStatus("Can't open {s}: {t}", .{ std.fs.path.basename(path), e });
+        self.setStatus("Loading {s}…", .{std.fs.path.basename(path)});
+    }
+
+    fn onLoad(self: *App, v: *lsvg.SvgView) void {
+        const i = self.tiles.selectedIndex() orelse return;
+        const name = std.fs.path.basename(self.paths.items[i]);
+        const size = v.pictureSize() orelse return self.setStatus("{s}: can't show it", .{name});
+        self.setStatus("{s} · {d:.0} × {d:.0}", .{ name, size[0], size[1] });
     }
 
     fn onOpen(self: *App, _: *lt.Button) void {
@@ -159,7 +165,7 @@ pub fn main(init: std.process.Init) !void {
         .min_tile = 120,
         .on_select = .of(App, &app, App.onSelect),
     });
-    app.view = try lsvg.SvgView.create(gpa, .{ .placeholder = "Select a picture", .layout = .{ .padding = .all(16) } });
+    app.view = try lsvg.SvgView.create(gpa, .{ .placeholder = "Select a picture", .on_load = .of(App, &app, App.onLoad), .layout = .{ .padding = .all(16) } });
     const split = try lt.Splitter.create(gpa, .{ .first = app.tiles.widget(), .second = app.view.widget(), .ratio = 0.5, .layout = .{ .row = 1 } });
     const root = try lt.Grid.create(gpa, .{ .rows = &.{ .auto, .fill }, .children = &.{ bar.widget(), split.widget() } });
     app.ui.setRoot(root.widget());
