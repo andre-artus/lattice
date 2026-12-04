@@ -1,0 +1,212 @@
+# Design: images, galleries and the qwire bridge
+
+Status: agreed direction, 2026-12-04. Work is being built in the order given in
+[Order of work](#order-of-work); this document is updated as pieces land.
+
+Done so far: `FlowPanel` (`src/controls/flowpanel.zig`).
+
+## Goals
+
+- Show thousands of SVG thumbnails in a scrolling gallery that stays smooth.
+- Show one SVG large, sharp at any zoom and DPI.
+- Lay out galleries and other collections that reflow as the window resizes.
+- Keep lattice's core dependency-free and portable. SVG rendering comes from
+  [qwire](../../../qwire), through an optional module.
+
+## Pieces and where they live
+
+| Piece | Lives in | Depends on |
+|---|---|---|
+| `FlowPanel` (wrapping container) | lattice core | nothing |
+| `gfx.Image`, `Canvas.drawImage` | lattice core, every backend | nothing |
+| `platform.postToUi` (thread-safe) | lattice core, every backend | nothing |
+| Native drawing hook (`Canvas.native`) | lattice win32 backend | nothing |
+| `TileView` (virtualized tiles) | lattice core | `gfx.Image` |
+| `lattice_svg`: `SvgView`, `ThumbnailLoader` | lattice repo, optional module | qwire (lazy dependency) |
+| Size probe, fit helper, render cost limits, quality, buffer reuse | qwire | nothing new |
+
+Apps that never import `lattice_svg` never fetch or build qwire. The module is declared
+with a lazy dependency in `build.zig.zon` and created only when it is requested.
+
+## lattice core
+
+### gfx.Image
+
+```zig
+pub const Image = struct {
+    width: u32, // pixels
+    height: u32,
+    /// Premultiplied BGRA, rows of `width * 4` bytes: qwire's pixel format, so no conversion.
+    pixels: []const u8,
+    /// Backend cache handle (a GPU bitmap on win32); managed by the backend.
+    native: ?*anyopaque = null,
+    generation: u32 = 0,
+    ...
+    pub fn create(gpa, width, height, pixels) !*Image   // copies
+    pub fn adopt(gpa, width, height, owned_pixels) !*Image
+    pub fn destroy(self)                                // releases the backend bitmap too
+};
+```
+
+`canvas.drawImage(img, dst: Rect, .{ .fit = .stretch | .contain | .cover | .none,
+.opacity = 1, .smooth = true })`. The win32 backend uploads to an `ID2D1Bitmap1` the first
+time an image is drawn, and keeps it with the image. Device loss drops every bitmap; each
+is uploaded again on its next draw. The headless backend records the draw command, so
+tests can check which image went where.
+
+Images are reference-counted (`retain`/`release`), so the thumbnail cache, a TileView
+source and a paint in progress can all hold one safely. They are created and destroyed
+on the UI thread. Worker threads produce plain pixel buffers, and the UI thread makes the
+`Image`.
+
+### postToUi
+
+`platform.postToUi(callback)` may be called from any thread. The callback runs on the UI
+thread during the next turn of the message loop. On win32 it is a locked queue plus
+`PostMessage` to a hidden message-only window, so it works even when no lattice window is
+open. The headless backend runs the queue when tests call `platform.runPosted()`.
+
+### Native drawing hook
+
+`canvas.native()` on win32 returns `{ dc: *anyopaque /* ID2D1DeviceContext */, transform,
+scale }`, with the current clip already pushed. It gives SVG vector playback (`SvgView`) a
+real Direct2D context, without lattice knowing about qwire. Code using it checks
+`lt.platform.backend == .win32` at compile time.
+
+### FlowPanel
+
+Children go left to right and wrap when a row is full.
+
+| Option | Meaning |
+|---|---|
+| `spacing`, `row_spacing` | gaps between items and between rows |
+| `item_width`, `item_height` | optional uniform size; otherwise each child's measured size |
+| `justify` | `.start`, `.center`, `.end`, `.stretch` (grow items to fill each row), `.space_between` |
+| `align_items` | items shorter than their row: `.start`, `.center`, `.end`, `.stretch` |
+
+Measure lays out rows at the available width, so the panel's height depends on its width,
+which is what a ScrollView needs. With an infinite width it is a single row. Hidden
+children take no space. It is meant for tens to a few hundred items. Beyond that, use
+`TileView`.
+
+### TileView
+
+A virtualized grid of tiles. It stores no data.
+
+```zig
+const Source = struct {
+    count: fn (ctx) usize,
+    /// Caption (borrowed) and image (null while loading: a placeholder is drawn).
+    tile: fn (ctx, i: usize) Tile,
+    /// Optional: the visible range changed; prefetch is a range around it.
+    visible: ?fn (ctx, first: usize, last: usize, prefetch_first: usize, prefetch_last: usize) void,
+};
+```
+
+- The column count is `max(1, floor((width + spacing) / (min_tile + spacing)))`. Tiles
+  stretch to fill the row, up to `max_tile`, and a tile's height comes from its width and
+  `aspect` (default 1:1), plus a caption line if it has one.
+- Selection works like ListBox: single or multiple, with Ctrl- and Shift-click.
+  Keyboard: arrows in both directions, Page Up/Down, Home/End, Enter calls
+  `on_activate`.
+- `itemsChanged()` means the count changed. `tileChanged(i)` means a tile's image is
+  ready, and redraws only that tile if it is visible.
+- For screen readers it is a list whose items are named by their captions (UIA grid
+  pattern later).
+- Later: a "justified" mode, with rows of equal height and widths following each image's
+  aspect ratio. It needs the size probe, so it waits for that.
+
+## lattice_svg (the bridge)
+
+### SvgView
+
+Shows one SVG as vectors through the native hook: parse and build happen on a worker,
+and `Drawing.draw` runs in `paint`. It has fit modes, zoom and pan, and rebuilds without
+re-parsing when the theme changes. qwire's diagnostics go to `on_diagnostics`.
+
+### ThumbnailLoader
+
+```
+request(key, pixel_w, pixel_h, theme, priority) ─┐
+                                                 ▼
+              priority queue (visible > prefetch; stale requests dropped)
+                                                 ▼
+  N workers (cores − 1), each with its own qwire warp.Renderer; one shared svg.Context
+                                                 ▼
+          probe → parse → build → render(draft) → postToUi → render(final) → postToUi
+                                                 ▼
+             UI thread: make gfx.Image, put in LRU cache (byte budget), tileChanged(i)
+```
+
+- The **key** is the path plus pixel size plus theme. Pixel size includes the DPI scale,
+  so a DPI change makes new keys and old entries age out of the LRU.
+- **Cancelling:** when a request leaves the prefetch range, its atomic cancel flag is set.
+  qwire checks it between elements while building, and the loader checks it between
+  stages.
+- **Theme change:** the cached `Document` per path (in a smaller LRU) is rebuilt and
+  rendered again, without parsing again.
+- **Failures** (parse errors, limits hit, time budget used up) give a "broken image"
+  tile with the reason, never a stuck placeholder.
+
+### Progressive rendering
+
+A thumbnail can arrive in up to three stages. Each stage replaces the previous one in
+the same tile.
+
+| Stage | When | What |
+|---|---|---|
+| 0. Placeholder | at once | Tile background. With the size probe, at the right aspect ratio, so nothing jumps later. |
+| 1. Draft | only if the drawing is costly (see below) | `quality = .draft` at half the tile's pixel size, scaled up when drawn. Filters, masks and blurs are skipped or cut down. |
+| 2. Final | always | `quality = .normal` at the tile's pixel size. |
+
+Scheduling: every visible tile gets its draft before any visible tile gets its final, and
+visible finals come before prefetch work. A screen of costly SVGs then fills with rough
+previews almost at once and sharpens tile by tile. Cheap drawings, which have no filters
+and few paths, skip the draft. For those, rendering twice costs more than it saves.
+
+## qwire changes
+
+These are qwire's own changes, in its repository. Each is useful to any host, not only
+lattice.
+
+1. **Size probe:** `svg.probeSize(bytes) ?Probe { width, height, view_box }`. It reads
+   only up to the root `<svg>` start tag. mdview has its own version of this, which could
+   move into qwire.
+2. **Fit helper:** `draw.fitTransform(view_box_or_size, target_w, target_h, .contain |
+   .cover | .stretch) Matrix`, following SVG's `preserveAspectRatio` rules.
+3. **Quality:** a `quality: enum { normal, draft }` option to `Drawing.draw` and
+   `Renderer.render`. Draft skips filter effects (draws the filter's source instead),
+   simplifies masks to clips where it can, and turns off expensive sampling. It must
+   never fail where normal succeeds.
+4. **Cost estimate:** `Drawing.cost() Cost { paths, glyphs, filters, filter_area_px,
+   masks, images }`, computed during build. The loader uses it to decide whether a draft
+   stage is worth it, and render limits use it too.
+5. **Render limits:** a `RenderLimits { max_filter_area_px, max_blur_radius_px, deadline_ns }`
+   in render options. Past the limit, filters fall back to draft behaviour (and this is
+   reported in diagnostics). Past the deadline, rendering stops with
+   `error.DeadlineExceeded`. `Limits` already guards parse and build; this guards render.
+6. **Buffer reuse:** `Renderer.renderInto(drawing, out: []u8, stride, w, h, transform,
+   background, options)`. The renderer keeps its target and readback bitmaps for the
+   last size used, so a run of same-size thumbnails allocates nothing per thumbnail.
+
+Later, if profiling shows a need: rendering many thumbnails into one atlas per
+`BeginDraw`, and sharing the DirectWrite factory with lattice (`Context.Options.dwrite`
+already takes one, so lattice only has to expose its own).
+
+## Order of work
+
+1. lattice core: `FlowPanel`, `gfx.Image` + `drawImage`, `postToUi`.
+2. lattice core: `TileView`, tested with generated images in headless tests.
+3. qwire: size probe, fit helper, quality, cost, render limits, `renderInto`.
+4. lattice: native drawing hook; `lattice_svg` with `ThumbnailLoader` and `SvgView`; a
+   gallery example that opens a folder of SVGs.
+
+## Open questions
+
+- Whether the thumbnail cache should also persist to disk (for example in
+  `%LOCALAPPDATA%`, keyed by path, modification time and size). Not needed for a first
+  version.
+- Whether the draft stage should be drawn blurred on purpose, so it is plainly a
+  preview, or drawn as it is.
+- How many workers to use when the app does other background work. For now the number
+  can be set, defaulting to cores − 1.

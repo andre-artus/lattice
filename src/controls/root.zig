@@ -6,6 +6,7 @@ pub const CheckBox = @import("checkbox.zig").CheckBox;
 pub const CheckState = @import("checkbox.zig").CheckState;
 pub const Panel = @import("panel.zig").Panel;
 pub const Stack = @import("stack.zig").Stack;
+pub const FlowPanel = @import("flowpanel.zig").FlowPanel;
 pub const Axis = @import("stack.zig").Axis;
 pub const Grid = @import("grid.zig").Grid;
 pub const Track = @import("grid.zig").Track;

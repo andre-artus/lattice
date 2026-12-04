@@ -261,6 +261,21 @@ try lt.Grid.create(gpa, .{
 })
 ```
 
+**`FlowPanel`** places children left to right and wraps them onto new rows as the width
+runs out, so it reflows when the window resizes. It suits chips, palettes and small
+galleries:
+
+```zig
+try lt.FlowPanel.create(gpa, .{
+    .spacing = 8,
+    .item_width = 160,           // optional: uniform cells
+    .justify = .stretch,         // .start, .center, .end, .stretch or .space_between
+    .children = thumbnails,
+})
+```
+
+Put it in a `ScrollView` for long collections. Its height follows the width it's given.
+
 Other containers:
 
 - **`Panel`** is a plain background, or a raised card with `.variant = .card`.
@@ -635,6 +650,7 @@ that option to the dependency. `src/controls/tests.zig` has many more examples
 | `TabView` | pages with tabs | gallery |
 | `GroupBox`, `Panel` | captioned frame; background or card | gallery, widgets |
 | `Stack`, `Grid` | layout containers | every example |
+| `FlowPanel` | wrapping rows that reflow with the width | (tests) |
 | `ScrollView` | scrolls one child | inputs, gallery |
 | `Splitter` | two panes with a draggable bar | gallery |
 | `MenuBar`, `ContextMenu` | menus with shortcuts, check items and submenus | gallery |

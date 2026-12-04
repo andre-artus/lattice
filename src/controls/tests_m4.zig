@@ -7,6 +7,7 @@
 const std = @import("std");
 const platform = @import("../platform/root.zig");
 const core = @import("../core/root.zig");
+const gfx = @import("../gfx/root.zig");
 const controls = @import("root.zig");
 const Ui = core.Ui;
 const Widget = core.Widget;
@@ -627,4 +628,76 @@ test "mouse wheel steps a focused number box or slider; otherwise the page scrol
     wheel.at(&f, sl.widget(), -1);
     try expectEqual(@as(f64, 0), sl.value);
     try expect(sv.offset.y > 0);
+}
+
+fn flowItems(out: []*Widget) !void {
+    for (out) |*w| w.* = (try controls.Panel.create(gpa, .{ .layout = .{ .width = 100, .height = 50 } })).widget();
+}
+
+test "flow panel wraps rows, reflows on resize, and justifies" {
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+    var items: [5]*Widget = undefined;
+    try flowItems(&items);
+    const fp = try controls.FlowPanel.create(gpa, .{ .spacing = 10, .children = &items });
+    f.ui.setRoot(fp.widget());
+    f.layout();
+
+    // 3 fit in 400 (100+10+100+10+100 = 320), then 2.
+    try expectEqual(gfx.Rect{ .x = 0, .y = 0, .w = 100, .h = 50 }, items[0].bounds);
+    try expectEqual(gfx.Rect{ .x = 220, .y = 0, .w = 100, .h = 50 }, items[2].bounds);
+    try expectEqual(gfx.Rect{ .x = 0, .y = 60, .w = 100, .h = 50 }, items[3].bounds);
+    try expectEqual(@as(f32, 110), fp.base.desired.h);
+
+    // Narrower: 2 per row, 3 rows.
+    f.window().resize(.{ .w = 250, .h = 300 });
+    f.layout();
+    try expectEqual(gfx.Rect{ .x = 0, .y = 60, .w = 100, .h = 50 }, items[2].bounds);
+    try expectEqual(gfx.Rect{ .x = 0, .y = 120, .w = 100, .h = 50 }, items[4].bounds);
+
+    // Centred rows.
+    f.window().resize(.{ .w = 400, .h = 300 });
+    fp.setJustify(.center);
+    f.layout();
+    try expectEqual(@as(f32, 40), items[0].bounds.x);
+    try expectEqual(@as(f32, 95), items[3].bounds.x); // (400 - 210) / 2
+
+    // Space between: the spare 80 goes into the 2 gaps of the full row.
+    fp.setJustify(.space_between);
+    f.layout();
+    try expectEqual(@as(f32, 300), items[2].bounds.x);
+}
+
+test "flow panel stretch keeps a short last row's tiles the same width" {
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+    // No fixed width on the tiles: `item_width` sets the cell, and the tiles fill it.
+    var items: [5]*Widget = undefined;
+    for (&items) |*w| w.* = (try controls.Panel.create(gpa, .{ .layout = .{ .height = 50 } })).widget();
+    const fp = try controls.FlowPanel.create(gpa, .{ .spacing = 10, .item_width = 100, .justify = .stretch, .children = &items });
+    f.ui.setRoot(fp.widget());
+    f.layout();
+    const full = items[0].bounds.w;
+    try expect(full > 126 and full < 127); // 100 + 80 / 3
+    try expectEqual(full, items[3].bounds.w);
+    try expectEqual(full, items[4].bounds.w);
+    try expectEqual(items[1].bounds.x, items[4].bounds.x); // columns line up
+}
+
+test "flow panel skips hidden children and is one row when unbounded" {
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+    var items: [5]*Widget = undefined;
+    try flowItems(&items);
+    const fp = try controls.FlowPanel.create(gpa, .{ .spacing = 10, .children = &items });
+    const sv = try controls.ScrollView.create(gpa, .{ .vertical = false, .horizontal = true, .content = fp.widget() });
+    f.ui.setRoot(sv.widget());
+    items[1].setVisible(false);
+    f.layout();
+    try expectEqual(@as(f32, 110), items[2].bounds.x);
+    try expectEqual(items[0].bounds.y, items[4].bounds.y);
+    try expectEqual(@as(f32, 4 * 100 + 3 * 10), fp.base.desired.w);
 }

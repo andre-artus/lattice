@@ -33,6 +33,7 @@ pub const CheckBox = controls.CheckBox;
 pub const CheckState = controls.CheckState;
 pub const Panel = controls.Panel;
 pub const Stack = controls.Stack;
+pub const FlowPanel = controls.FlowPanel;
 pub const Grid = controls.Grid;
 pub const Track = controls.Track;
 pub const TextBox = controls.TextBox;
