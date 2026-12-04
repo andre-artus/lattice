@@ -29,6 +29,14 @@ pub extern "ole32" fn CoCreateInstance(clsid: *const GUID, outer: ?*anyopaque, c
 pub extern "ole32" fn CoTaskMemFree(?*anyopaque) callconv(.winapi) void;
 pub const CLSCTX_INPROC_SERVER = 0x1;
 
+// Files dropped from Explorer (WM_DROPFILES).
+pub const HDROP = *opaque {};
+pub const DropPoint = extern struct { x: i32 = 0, y: i32 = 0 };
+pub extern "shell32" fn DragAcceptFiles(hwnd: *anyopaque, accept: base.BOOL) callconv(.winapi) void;
+pub extern "shell32" fn DragQueryFileW(drop: HDROP, index: u32, file: ?[*]u16, cch: u32) callconv(.winapi) u32;
+pub extern "shell32" fn DragQueryPoint(drop: HDROP, pt: *DropPoint) callconv(.winapi) base.BOOL;
+pub extern "shell32" fn DragFinish(drop: HDROP) callconv(.winapi) void;
+
 /// IFileDialog, plus IFileOpenDialog's GetResults (slot 27, open dialogs only).
 pub const FileDialog = extern struct {
     vtbl: *const extern struct {

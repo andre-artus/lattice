@@ -213,6 +213,8 @@ pub const Window = struct {
         click_through: bool = false,
         /// An icon resource id (ignored here).
         icon: ?u16 = null,
+        /// Tests inject `files_dropped` events either way.
+        accept_files: bool = false,
     };
 
     pub fn create(p: *Platform, opts: Options, handler: Handler) !*Window {

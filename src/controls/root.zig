@@ -72,5 +72,6 @@ test {
         _ = @import("tests_grid_dates.zig");
         _ = @import("tests_a11y.zig");
         _ = @import("tests_tiles.zig");
+        _ = @import("tests_app.zig");
     }
 }

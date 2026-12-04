@@ -156,6 +156,15 @@ pub const ButtonEvent = struct {
     clicks: u8 = 1,
 };
 
+/// Files dropped on a window from Explorer or another app (`Window.Options.accept_files`).
+pub const FileDrop = struct {
+    /// Where they were dropped, in client DIPs.
+    pos: Point,
+    /// Full paths, UTF-8, in the order the source gave them. Valid only while the event is
+    /// handled: copy what you keep.
+    paths: []const []const u8,
+};
+
 pub const WheelEvent = struct {
     pos: Point,
     /// In wheel notches (one detent = 1.0; touchpads send fractions). Positive y scrolls
@@ -255,6 +264,8 @@ pub fn Event(comptime Canvas: type) type {
         ime_composition: ImeComposition,
         /// The input method finished or cancelled its composition.
         ime_end,
+        /// Files were dropped on the window (only with `Options.accept_files`).
+        files_dropped: FileDrop,
     };
 }
 

@@ -66,6 +66,9 @@ pub const Ui = struct {
     on_close_requested: Callback(*bool) = .none,
     /// The window is gone (the widget tree with it).
     on_closed: Callback(*Ui) = .none,
+    /// Files were dropped on the window (needs `.window = .{ .accept_files = true }`). The
+    /// paths are valid only during the call; `hitTest(drop.pos)` says what they landed on.
+    on_files_dropped: Callback(platform.FileDrop) = .none,
     /// Widgets that assistive technology has asked about, by accessibility id.
     a11y_ids: std.AutoHashMapUnmanaged(u32, *Widget) = .empty,
     next_a11y_id: u32 = 0,
@@ -761,6 +764,11 @@ pub const Ui = struct {
                 self.invalidateLayout();
             },
             .close_requested => |cancel| self.on_close_requested.call(cancel),
+            .files_dropped => |d| {
+                self.hideTip();
+                self.dismissPopup();
+                self.on_files_dropped.call(d);
+            },
             .destroyed => {
                 self.window = null;
                 self.tip_waiting = false;

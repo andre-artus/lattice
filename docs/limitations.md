@@ -39,10 +39,12 @@ qwire is published, lattice finds it as a path dependency (`../qwire`, next to l
 
 ## Input
 
-**No drag and drop.** You can't drag between controls, or drop files from other apps
-onto a window. The only dragging is inside controls: moving a splitter, resizing and
-reordering grid columns, selecting text. Dropping files would need an `IDropTarget` in
-the win32 backend and a new platform event.
+**No drag and drop between controls.** Files dropped from Explorer or another app reach
+`Ui.on_files_dropped` (with `accept_files` in the window options), but nothing can be
+dragged out of a window or from one control to another. The only dragging is inside
+controls: moving a splitter, resizing and reordering grid columns, selecting text. The
+drop uses `WM_DROPFILES`, so there is no drag-over feedback; that would need an
+`IDropTarget`.
 
 **TextBox has no built-in right-click menu.** Copy, cut, paste and undo work from the
 keyboard and from code. To get a menu, attach a `ContextMenu` whose items call the text

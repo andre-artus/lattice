@@ -13,6 +13,7 @@ const root = @import("root.zig");
 const Canvas = @import("canvas.zig").Canvas;
 const uia = @import("uia.zig");
 const uia_b = @import("bindings/uia.zig");
+const shell = @import("bindings/shell.zig");
 const a11y = @import("../a11y.zig");
 
 const Point = types.Point;
@@ -83,6 +84,9 @@ pub const Window = struct {
         /// The id of an icon resource in the exe (`1 ICON "app.ico"` in a .rc file), shown
         /// in the title bar, the taskbar and Alt+Tab. Null: the default window icon.
         icon: ?u16 = null,
+        /// Accept files dropped from Explorer and other apps: they arrive as
+        /// `files_dropped` events.
+        accept_files: bool = false,
     };
 
     /// Creates a hidden window; call show() when ready. The handler may receive events
@@ -136,6 +140,7 @@ pub const Window = struct {
         self.dpi = if (popup) opts.owner.?.dpi else u.GetDpiForWindow(hwnd);
         if (!popup) self.applyTitleBarTheme();
         self.applyIcon();
+        if (opts.accept_files) shell.DragAcceptFiles(hwnd, base.TRUE);
         const outer = self.outerSize(opts.width, opts.height);
         if (dialog) {
             // Centred over the owner.
@@ -535,6 +540,28 @@ pub const Window = struct {
         }
     }
 
+    /// Reads the dropped paths, sends `files_dropped`, and frees the drop.
+    fn filesDropped(self: *Window, drop: shell.HDROP) void {
+        defer shell.DragFinish(drop);
+        const gpa = self.platform.gpa;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const n = shell.DragQueryFileW(drop, 0xFFFFFFFF, null, 0);
+        var paths: std.ArrayList([]const u8) = .empty;
+        for (0..n) |i| {
+            const len = shell.DragQueryFileW(drop, @intCast(i), null, 0);
+            if (len == 0) continue;
+            const buf = a.alloc(u16, len + 1) catch return;
+            const got = shell.DragQueryFileW(drop, @intCast(i), buf.ptr, len + 1);
+            const path = base.narrow(a, buf[0..got]) catch return;
+            paths.append(a, path) catch return;
+        }
+        var pt: shell.DropPoint = .{};
+        _ = shell.DragQueryPoint(drop, &pt);
+        if (paths.items.len > 0) self.send(.{ .files_dropped = .{ .pos = self.dipPoint(pt.x, pt.y), .paths = paths.items } });
+    }
+
     fn dipPoint(self: *const Window, x: i32, y: i32) Point {
         const s = self.scale();
         return .{ .x = @as(f32, @floatFromInt(x)) / s, .y = @as(f32, @floatFromInt(y)) / s };
@@ -590,6 +617,10 @@ pub const Window = struct {
             uia_b.WM_GETOBJECT => if (self.a11y_host) |h| return h.getObject(hwnd, wp, lp) else return null,
             u.WM_MOUSEACTIVATE => if (self.kind == .popup) return u.MA_NOACTIVATE else return null,
             u.WM_NCHITTEST => if (self.click_through) return u.HTTRANSPARENT else return null,
+            u.WM_DROPFILES => {
+                self.filesDropped(@ptrFromInt(wp));
+                return 0;
+            },
             u.WM_TIMER => {
                 self.send(.{ .timer = wp });
                 return 0;

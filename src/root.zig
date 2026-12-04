@@ -79,6 +79,7 @@ pub const MessageOptions = platform.MessageOptions;
 pub const MessageResult = platform.MessageResult;
 pub const FileDialogOptions = platform.FileDialogOptions;
 pub const FileFilter = platform.FileFilter;
+pub const FileDrop = platform.FileDrop;
 pub const Popup = core.Popup;
 
 pub const Platform = platform.Platform;

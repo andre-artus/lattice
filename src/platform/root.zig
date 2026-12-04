@@ -38,6 +38,7 @@ pub const Cursor = event.Cursor;
 pub const PointerEvent = event.PointerEvent;
 pub const ButtonEvent = event.ButtonEvent;
 pub const WheelEvent = event.WheelEvent;
+pub const FileDrop = event.FileDrop;
 pub const KeyEvent = event.KeyEvent;
 pub const ImeComposition = event.ImeComposition;
 pub const MessageOptions = event.MessageOptions;

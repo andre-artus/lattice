@@ -180,6 +180,19 @@ An app has three objects, which are created in this order and torn down in rever
 at the window's DPI for the title bar, the taskbar and Alt+Tab. Without it the window
 shows the default icon.
 
+**Dropped files.** With `.accept_files = true` in the window options, files dropped from
+Explorer arrive at `ui.on_files_dropped`, with full UTF-8 paths and the drop position in
+DIPs. The paths live only during the call, so copy what you keep. `ui.hitTest(drop.pos)`
+tells you which widget they landed on.
+
+```zig
+app.ui.on_files_dropped = .of(App, &app, App.onDrop);
+
+fn onDrop(self: *App, drop: lt.FileDrop) void {
+    for (drop.paths) |p| self.open(p);
+}
+```
+
 `platform.run()` blocks until the last window closes or `platform.quit()` is called.
 To close a window from code, call `ui.window.?.close()`.
 
@@ -797,7 +810,8 @@ What lattice does not do yet, with workarounds, is listed in
 
 - Windows is the only real backend.
 - There are no custom themes and no icons in controls; images come from pixels or SVG only.
-- There is no drag and drop, and TextBox has no built-in context menu.
+- Files can be dropped on a window, but there is no dragging between controls, and
+  TextBox has no built-in context menu.
 - Widgets belong to the UI thread; other threads use `postToUi`.
 - There is no guide yet for writing your own controls.
 

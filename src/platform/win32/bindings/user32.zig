@@ -240,6 +240,7 @@ pub const IMAGE_ICON = 1;
 pub const LR_SHARED = 0x8000;
 pub const SM_CXICON = 11;
 pub const SM_CXSMICON = 49;
+pub const WM_DROPFILES = 0x0233;
 pub extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) BOOL;
 pub extern "user32" fn GetMessageW(*MSG, ?HWND, u32, u32) callconv(.winapi) BOOL;
 pub extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
