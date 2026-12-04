@@ -49,10 +49,30 @@ pub const Shortcut = struct {
 
     pub fn matches(self: Shortcut, k: platform.KeyEvent) bool {
         const m = k.mods;
-        return k.key == self.key and m.ctrl == self.mods.ctrl and m.shift == self.mods.shift and
+        return sameKey(k.key, self.key) and m.ctrl == self.mods.ctrl and m.shift == self.mods.shift and
             m.alt == self.mods.alt and m.super == self.mods.super;
     }
 };
+
+/// Plus and minus on the main keyboard and on the keypad count as the same key, so
+/// "Ctrl+Plus" works with either.
+fn sameKey(pressed: platform.Key, bound: platform.Key) bool {
+    return pressed == bound or switch (bound) {
+        .plus => pressed == .numpad_add,
+        .minus => pressed == .numpad_subtract,
+        else => false,
+    };
+}
+
+test "Ctrl+Plus and Ctrl+Minus match the main keyboard and the keypad" {
+    const plus = Shortcut.parse("Ctrl+Plus").?;
+    try std.testing.expect(plus.matches(.{ .key = .plus, .mods = .{ .ctrl = true } }));
+    try std.testing.expect(plus.matches(.{ .key = .numpad_add, .mods = .{ .ctrl = true } }));
+    try std.testing.expect(!plus.matches(.{ .key = .plus, .mods = .{} }));
+    const minus = Shortcut.parse("Ctrl+Minus").?;
+    try std.testing.expect(minus.matches(.{ .key = .numpad_subtract, .mods = .{ .ctrl = true } }));
+    try std.testing.expect(minus.matches(.{ .key = .minus, .mods = .{ .ctrl = true } }));
+}
 
 fn keyNamed(name: []const u8) ?platform.Key {
     if (name.len == 1) {
@@ -73,7 +93,7 @@ fn keyNamed(name: []const u8) ?platform.Key {
         .{ "PageUp", .page_up },    .{ "PgUp", .page_up },     .{ "PageDown", .page_down },
         .{ "PgDn", .page_down },    .{ "Left", .left },        .{ "Right", .right },
         .{ "Up", .up },             .{ "Down", .down },        .{ "Space", .space },
-        .{ "Plus", .numpad_add },   .{ "Minus", .numpad_subtract },
+        .{ "Plus", .plus },         .{ "Minus", .minus },
     };
     for (table) |e| if (std.ascii.eqlIgnoreCase(name, e[0])) return e[1];
     return null;

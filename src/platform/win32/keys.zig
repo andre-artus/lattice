@@ -39,6 +39,8 @@ pub fn fromVk(vk: usize) Key {
         u.VK_MULTIPLY => .numpad_multiply,
         u.VK_DIVIDE => .numpad_divide,
         u.VK_DECIMAL => .numpad_decimal,
+        u.VK_OEM_PLUS => .plus,
+        u.VK_OEM_MINUS => .minus,
         else => .unknown,
     };
 }

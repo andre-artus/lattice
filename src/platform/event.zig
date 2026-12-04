@@ -139,6 +139,10 @@ pub const Key = enum {
     numpad_multiply,
     numpad_divide,
     numpad_decimal,
+    /// The main keyboard's plus key (VK_OEM_PLUS: "=" and "+" on a US layout).
+    plus,
+    /// The main keyboard's minus key (VK_OEM_MINUS).
+    minus,
 };
 
 pub const PointerEvent = struct {
