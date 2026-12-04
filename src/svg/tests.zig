@@ -170,6 +170,86 @@ test "retargeted requests are dropped; the cache stays within its budget" {
     try expect(loader.get(p, 64, 64).image == null);
 }
 
+test "theme switches and new sizes build from the cached document; forgetFile reads again" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    var files = try Files.init();
+    defer files.deinit();
+    var platform: lt.Platform = undefined;
+    try platform.init(gpa, .{ .software = true });
+    defer platform.deinit();
+    const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 2 });
+    defer loader.destroy();
+    var b1: [512]u8 = undefined;
+    const p = files.path(&b1, "plain.svg");
+    const Final = struct {
+        l: *ThumbnailLoader,
+        p: []const u8,
+        w: u32,
+        fn done(s: @This()) bool {
+            return s.l.get(s.p, s.w, s.w).state == .final;
+        }
+    };
+
+    _ = loader.request(p, 64, 64, .visible, 0);
+    try pumpUntil(&platform, Final{ .l = loader, .p = p, .w = 64 }, Final.done);
+    try expectEqual(@as(usize, 1), loader.parses.load(.monotonic));
+
+    // Dark: a new key, built from the same parse.
+    loader.setTheme(.{ .color_scheme = .dark });
+    try expect(loader.request(p, 64, 64, .visible, 0).image == null);
+    try pumpUntil(&platform, Final{ .l = loader, .p = p, .w = 64 }, Final.done);
+    // Another size, still the same parse.
+    _ = loader.request(p, 48, 48, .visible, 0);
+    try pumpUntil(&platform, Final{ .l = loader, .p = p, .w = 48 }, Final.done);
+    try expectEqual(@as(usize, 1), loader.parses.load(.monotonic));
+    try expectEqual(@as(?f32, 2), loader.get(p, 48, 48).aspect);
+
+    // The file changes: forgotten, read again, and the new content shows.
+    try files.tmp.dir.writeFile(io, .{ .sub_path = "plain.svg", .data = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><rect width='100' height='100' fill='red'/></svg>" });
+    loader.forgetFile(p);
+    try expect(loader.get(p, 48, 48).image == null);
+    _ = loader.request(p, 48, 48, .visible, 0);
+    try pumpUntil(&platform, Final{ .l = loader, .p = p, .w = 48 }, Final.done);
+    try expectEqual(@as(usize, 2), loader.parses.load(.monotonic));
+    try expectEqual(@as(u32, 48), loader.get(p, 48, 48).image.?.height); // square now
+}
+
+test "the document cache keeps to its limit" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    var files = try Files.init();
+    defer files.deinit();
+    var platform: lt.Platform = undefined;
+    try platform.init(gpa, .{ .software = true });
+    defer platform.deinit();
+    const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 1, .documents = 1 });
+    defer loader.destroy();
+    var b1: [512]u8 = undefined;
+    var b2: [512]u8 = undefined;
+    _ = loader.request(files.path(&b1, "plain.svg"), 32, 32, .visible, 0);
+    _ = loader.request(files.path(&b2, "costly.svg"), 32, 32, .visible, 1);
+    const Idle = struct {
+        l: *ThumbnailLoader,
+        fn done(s: @This()) bool {
+            var it = s.l.entries.valueIterator();
+            while (it.next()) |e| if (e.job != null) return false;
+            return true;
+        }
+    };
+    try pumpUntil(&platform, Idle{ .l = loader }, Idle.done);
+    loader.lock.lock();
+    const n = loader.docs.items.len;
+    loader.lock.unlock();
+    try expectEqual(@as(usize, 1), n);
+    // The kept one (costly.svg, used last) builds again without parsing...
+    _ = loader.request(files.path(&b2, "costly.svg"), 40, 40, .visible, 1);
+    try pumpUntil(&platform, Idle{ .l = loader }, Idle.done);
+    try expectEqual(@as(usize, 2), loader.parses.load(.monotonic));
+    // ...the evicted one parses again.
+    _ = loader.request(files.path(&b1, "plain.svg"), 40, 40, .visible, 0);
+    try pumpUntil(&platform, Idle{ .l = loader }, Idle.done);
+    try expectEqual(@as(usize, 3), loader.parses.load(.monotonic));
+}
+
 test "destroying the loader with work in flight frees everything" {
     if (lt.platform.backend != .win32) return error.SkipZigTest;
     var files = try Files.init();

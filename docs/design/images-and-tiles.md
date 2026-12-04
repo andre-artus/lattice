@@ -184,9 +184,13 @@ is still queued when it is destroyed.
 - **Cancelling:** when a request leaves the prefetch range, its atomic cancel flag is set.
   qwire checks it while building (`BuildOptions.cancel`), and the loader checks it between
   stages and before starting a job.
-- **Theme change:** as built, a theme change parses again; caching the `Document` per
-  path to skip that is a later optimisation. Thumbnails for the old theme stay cached
-  until evicted, so switching back is instant.
+- **Theme change:** the parsed `Document` per path is cached (an LRU limited by count
+  and by source bytes, shared by the workers: building only reads a document, so several
+  can build from one at once), so a theme switch, or a new thumbnail size after a resize
+  or DPI change, builds and renders without reading or parsing. Each job carries the
+  theme it was queued with, so its result always matches its key. Thumbnails for the old
+  theme stay cached until evicted, so switching back is instant. `forgetFile(path)`
+  drops a changed file's document and thumbnails.
 - **Eviction:** least recently used first, never an image requested since the last
   `retarget` (so what is on screen stays) or one still being rendered.
 - **Failures** (parse errors, limits hit, time budget used up) give a "broken image"

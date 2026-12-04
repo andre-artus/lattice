@@ -16,6 +16,10 @@
 //!
 //! The cache keeps images up to a byte budget, dropping the least recently used ones that
 //! weren't requested since the last `retarget`.
+//!
+//! Parsed documents are cached too (by path, shared by the workers), so a theme switch or
+//! a new thumbnail size builds again without reading or parsing the file. Call
+//! `forgetFile` when a file changes on disk.
 
 const std = @import("std");
 const lt = @import("lattice");
@@ -51,6 +55,7 @@ pub const Options = struct {
     /// Bytes of images to keep cached (pixels; the GPU copies count again).
     budget_bytes: usize = 256 << 20,
     /// The theme drawings are built for (`color_scheme` for `prefers-color-scheme`).
+    /// Its `variables` are borrowed: keep them alive while the loader uses this theme.
     theme: qsvg.Theme = .{},
     /// Render a quick draft first for drawings that are costly to render.
     draft: bool = true,
@@ -58,6 +63,10 @@ pub const Options = struct {
     limits: qsvg.DrawLimits = .{ .max_filter_area_px = 4096 * 4096, .max_blur_radius_px = 256, .deadline_ns = 2 * std.time.ns_per_s },
     /// Larger files fail without being read.
     max_file_bytes: usize = 32 << 20,
+    /// Parsed documents kept for building again (theme switches, other sizes): at most
+    /// this many, and at most `document_budget_bytes` of source files between them.
+    documents: usize = 64,
+    document_budget_bytes: usize = 64 << 20,
     /// A thumbnail (or its aspect ratio) arrived for the request made with this `user`
     /// value. On the UI thread.
     on_ready: lt.Callback(usize) = .none,
@@ -82,6 +91,11 @@ pub const ThumbnailLoader = struct {
     queue: std.ArrayList(*Job) = .empty,
     stop: bool = false,
     seq: u64 = 0,
+    /// Parsed documents, most recently used last.
+    docs: std.ArrayList(*Doc) = .empty,
+    doc_bytes: usize = 0,
+    /// Files read and parsed so far (tests, diagnostics).
+    parses: std.atomic.Value(usize) = .init(0),
 
     threads: []std.Thread = &.{},
     mailbox: *Mailbox,
@@ -146,6 +160,8 @@ pub const ThumbnailLoader = struct {
 
         for (self.queue.items) |job| job.destroy(gpa);
         self.queue.deinit(gpa);
+        for (self.docs.items) |d| d.destroy(gpa); // no worker holds one now
+        self.docs.deinit(gpa);
 
         const mb = self.mailbox;
         mb.lock.lock();
@@ -219,14 +235,51 @@ pub const ThumbnailLoader = struct {
         while (it.next()) |e| if (e.job) |job| job.cancel.store(true, .release);
     }
 
-    /// Builds drawings for another theme from now on. Cached thumbnails for the old one
-    /// stay until evicted (a theme switch back finds them).
+    /// Builds drawings for another theme from now on (`variables` borrowed, as in
+    /// `Options.theme`). Cached thumbnails for the old one stay until evicted (a theme
+    /// switch back finds them), and cached documents build again without parsing.
     pub fn setTheme(self: *ThumbnailLoader, theme: qsvg.Theme) void {
         // Workers read opts.theme when they build: change it under the lock.
         self.lock.lock();
         self.opts.theme = theme;
         self.lock.unlock();
         self.retarget();
+    }
+
+    /// The file at `path` changed: its parsed document and its thumbnails (other than
+    /// ones still being rendered) are dropped, so the next request reads it again.
+    pub fn forgetFile(self: *ThumbnailLoader, path: []const u8) void {
+        self.lock.lock();
+        for (self.docs.items, 0..) |d, i| if (std.mem.eql(u8, d.path, path)) {
+            d.stale = true;
+            if (d.refs == 0) {
+                _ = self.docs.orderedRemove(i);
+                self.doc_bytes -= d.bytes;
+                d.destroy(self.gpa);
+            }
+            break;
+        };
+        self.lock.unlock();
+        while (true) {
+            var victim: ?[]const u8 = null;
+            var it = self.entries.iterator();
+            while (it.next()) |kv| {
+                const key = kv.key_ptr.*;
+                if (kv.value_ptr.job != null) continue;
+                // Keys are "WxH|scheme|path".
+                if (std.mem.endsWith(u8, key, path) and key.len > path.len and key[key.len - path.len - 1] == '|') {
+                    victim = key;
+                    break;
+                }
+            }
+            const key = victim orelse break;
+            const kv = self.entries.fetchRemove(key).?;
+            if (kv.value.image) |img| {
+                self.bytes -= img.pixels.len;
+                img.release();
+            }
+            self.gpa.free(kv.key);
+        }
     }
 
     /// Bytes of images in the cache.
@@ -257,9 +310,10 @@ pub const ThumbnailLoader = struct {
         const job = try self.gpa.create(Job);
         errdefer self.gpa.destroy(job);
         const owned = try self.gpa.dupe(u8, key);
-        job.* = .{ .key = owned, .path = owned[owned.len - path.len ..], .w = w, .h = h, .priority = priority };
+        job.* = .{ .key = owned, .path = owned[owned.len - path.len ..], .w = w, .h = h, .priority = priority, .theme = undefined };
         self.lock.lock();
         defer self.lock.unlock();
+        job.theme = self.opts.theme; // the theme its key names
         job.seq = self.seq;
         self.seq += 1;
         self.queue.append(self.gpa, job) catch |e| {
@@ -401,22 +455,15 @@ pub const ThumbnailLoader = struct {
     fn process(self: *ThumbnailLoader, job: *Job, renderer: *qsvg.Renderer) void {
         const gpa = self.gpa;
         if (job.stage == .start) {
-            const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, job.path, gpa, .limited(self.opts.max_file_bytes)) catch |e|
+            const d = self.document(job) catch |e| {
+                if (e == error.Canceled) return self.post(.{ .job = job, .kind = .dropped });
                 return self.post(.{ .job = job, .kind = .failed, .failure = failureText(e) });
-            defer gpa.free(bytes);
-            if (qsvg.probeSize(bytes)) |p| if (!p.default_size and p.width > 0 and p.height > 0) {
-                self.post(.{ .job = job, .kind = .aspect, .aspect = p.width / p.height });
             };
-            if (job.cancelled()) return self.post(.{ .job = job, .kind = .dropped });
-            var doc = qsvg.Document.parse(gpa, bytes, .{}) catch |e|
-                return self.post(.{ .job = job, .kind = .failed, .failure = failureText(e) });
-            defer doc.deinit();
-            const size = doc.intrinsicSize();
+            defer self.releaseDoc(d);
+            const size = d.doc.intrinsicSize();
             if (!(size[0] > 0 and size[1] > 0)) return self.post(.{ .job = job, .kind = .failed, .failure = "the picture has no size" });
-            self.lock.lock();
-            const theme = self.opts.theme;
-            self.lock.unlock();
-            job.drawing = doc.build(gpa, &self.ctx, .{ .theme = theme, .viewport = size, .cancel = &job.cancel }) catch |e| {
+            // Several workers may build one document at once: building only reads it.
+            job.drawing = d.doc.build(gpa, &self.ctx, .{ .theme = job.theme, .viewport = size, .cancel = &job.cancel }) catch |e| {
                 if (job.cancelled()) return self.post(.{ .job = job, .kind = .dropped });
                 return self.post(.{ .job = job, .kind = .failed, .failure = failureText(e) });
             };
@@ -432,6 +479,86 @@ pub const ThumbnailLoader = struct {
         const r = self.render(job, renderer, .normal) catch |e|
             return self.post(.{ .job = job, .kind = .failed, .failure = failureText(e) });
         self.post(r);
+    }
+
+    /// The parsed document for the job's file: from the cache, or read and parsed now
+    /// (and cached). Posts the aspect ratio as soon as it is known. Release it with
+    /// `releaseDoc`.
+    fn document(self: *ThumbnailLoader, job: *Job) !*Doc {
+        const gpa = self.gpa;
+        if (self.acquireDoc(job.path)) |d| {
+            if (d.aspect) |a| self.post(.{ .job = job, .kind = .aspect, .aspect = a });
+            return d;
+        }
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(self.io, job.path, gpa, .limited(self.opts.max_file_bytes));
+        defer gpa.free(bytes);
+        var aspect: ?f32 = null;
+        if (qsvg.probeSize(bytes)) |p| if (!p.default_size and p.width > 0 and p.height > 0) {
+            aspect = p.width / p.height;
+            self.post(.{ .job = job, .kind = .aspect, .aspect = aspect.? });
+        };
+        if (job.cancelled()) return error.Canceled;
+        var doc = try qsvg.Document.parse(gpa, bytes, .{});
+        errdefer doc.deinit();
+        _ = self.parses.fetchAdd(1, .monotonic);
+        const d = try gpa.create(Doc);
+        errdefer gpa.destroy(d);
+        const path = try gpa.dupe(u8, job.path);
+        d.* = .{ .path = path, .doc = doc, .bytes = bytes.len, .aspect = aspect, .refs = 1 };
+        self.lock.lock();
+        defer self.lock.unlock();
+        // Another worker may have parsed the same file meanwhile: keep both until
+        // released; only the first is found by later lookups (it comes first).
+        self.docs.append(gpa, d) catch {
+            d.stale = true; // used by this job only
+            return d;
+        };
+        self.doc_bytes += d.bytes;
+        self.trimDocs();
+        return d;
+    }
+
+    fn acquireDoc(self: *ThumbnailLoader, path: []const u8) ?*Doc {
+        self.lock.lock();
+        defer self.lock.unlock();
+        for (self.docs.items, 0..) |d, i| if (!d.stale and std.mem.eql(u8, d.path, path)) {
+            d.refs += 1;
+            // Most recently used last.
+            _ = self.docs.orderedRemove(i);
+            self.docs.appendAssumeCapacity(d);
+            return d;
+        };
+        return null;
+    }
+
+    fn releaseDoc(self: *ThumbnailLoader, d: *Doc) void {
+        self.lock.lock();
+        defer self.lock.unlock();
+        d.refs -= 1;
+        if (d.refs > 0) return;
+        if (std.mem.indexOfScalar(*Doc, self.docs.items, d) == null) return d.destroy(self.gpa); // never listed
+        if (d.stale) {
+            _ = self.docs.orderedRemove(std.mem.indexOfScalar(*Doc, self.docs.items, d).?);
+            self.doc_bytes -= d.bytes;
+            return d.destroy(self.gpa);
+        }
+        self.trimDocs();
+    }
+
+    /// Drops least recently used documents nobody is building from, down to the limits.
+    /// Under the lock.
+    fn trimDocs(self: *ThumbnailLoader) void {
+        var i: usize = 0;
+        while (i < self.docs.items.len and (self.docs.items.len > self.opts.documents or self.doc_bytes > self.opts.document_budget_bytes)) {
+            const d = self.docs.items[i];
+            if (d.refs > 0) {
+                i += 1;
+                continue;
+            }
+            _ = self.docs.orderedRemove(i);
+            self.doc_bytes -= d.bytes;
+            d.destroy(self.gpa);
+        }
     }
 
     /// Renders the job's drawing fitted into its box (a draft at half the size).
@@ -480,6 +607,8 @@ const Job = struct {
     h: u32,
     /// Written by the UI thread under the loader's lock.
     priority: Priority,
+    /// The theme when it was queued (its key's scheme).
+    theme: qsvg.Theme,
     seq: u64 = 0,
     stage: Stage = .start,
     cancel: std.atomic.Value(bool) = .init(false),
@@ -513,6 +642,27 @@ const Job = struct {
         const fw: f32 = @floatFromInt(job.w);
         const fh: f32 = @floatFromInt(job.h);
         return @min(fw / job.size[0], fh / job.size[1]);
+    }
+};
+
+/// A parsed document, shared by the workers (under the loader's lock: `refs`, `stale`,
+/// the list order).
+const Doc = struct {
+    /// Owned.
+    path: []u8,
+    doc: qsvg.Document,
+    /// The source file's size (the cache budget's measure).
+    bytes: usize,
+    aspect: ?f32,
+    /// Workers building from it.
+    refs: u32,
+    /// Not to be found again (the file changed); freed when the last user is done.
+    stale: bool = false,
+
+    fn destroy(d: *Doc, gpa: std.mem.Allocator) void {
+        d.doc.deinit();
+        gpa.free(d.path);
+        gpa.destroy(d);
     }
 };
 

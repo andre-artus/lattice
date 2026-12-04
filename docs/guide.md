@@ -541,6 +541,9 @@ fn visible(self: *App, on_screen: lt.TileRange, prefetch: lt.TileRange) void {
   short reason in `failure`.
 - `setTheme` builds for the light or dark scheme from then on; `budget_bytes` caps the
   cache. `io` must be usable from other threads, as `std.process.Init.io` is.
+- Parsed files are cached too (`documents`, `document_budget_bytes`), so a theme switch
+  or a new size only builds and renders again. When a file changes on disk, call
+  `loader.forgetFile(path)`.
 
 **`SvgView`** shows one SVG as vectors, sharp at any zoom. `view.load(io, path)` reads,
 parses and builds the file on a worker thread: the current picture stays until the new
