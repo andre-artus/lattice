@@ -76,6 +76,11 @@ pub const VTable = struct {
     /// Invoked by the widget's access key.
     activate: ?*const fn (*Widget, *Ui) void = null,
     describe: *const fn (*Widget) a11y.Info = describeGroup,
+    /// Carries out what assistive technology asks (invoke, toggle, set a value...); returns
+    /// whether it was done. Without it, invoke and toggle fall back to `activate`.
+    act: ?*const fn (*Widget, *Ui, a11y.Action) bool = null,
+    /// The items the widget draws itself, as accessibility nodes (lists, tabs, grids).
+    items: ?*const a11y.Items = null,
     /// Scrolls so that `r` (local coordinates, inside a descendant) is visible; returns where
     /// `r` is afterwards. Scrolling containers implement this.
     bring_into_view: ?*const fn (*Widget, *Ui, Rect) Rect = null,
@@ -114,6 +119,11 @@ pub const Widget = struct {
     tooltip: ?[]u8 = null,
     /// Opened by a right click, Shift+F10 or the menu key on this widget or a descendant.
     context_menu: ?ContextMenuRef = null,
+    /// The widget's accessibility node id, given out by the Ui when first asked (0: none).
+    a11y_id: u32 = 0,
+    /// What screen readers call the widget, instead of what it says about itself (owned).
+    /// For controls without a caption of their own: a text box next to its label.
+    accessible_name: ?[]u8 = null,
 
     pub fn init(vtable: *const VTable, gpa: std.mem.Allocator, layout: Layout) Widget {
         return .{ .vtable = vtable, .gpa = gpa, .layout = layout };
@@ -176,6 +186,7 @@ pub const Widget = struct {
         }
         self.children.deinit(self.gpa);
         if (self.tooltip) |t| self.gpa.free(t);
+        if (self.accessible_name) |n| self.gpa.free(n);
         self.vtable.destroy(self);
     }
 
@@ -198,6 +209,14 @@ pub const Widget = struct {
         if (self.tooltip) |old| self.gpa.free(old);
         self.tooltip = new;
         if (self.ui) |ui| ui.tooltipChanged(self);
+    }
+
+    /// Sets (or clears, with null) the name screen readers use for the widget.
+    pub fn setAccessibleName(self: *Widget, name: ?[]const u8) !void {
+        const new: ?[]u8 = if (name) |n| try self.gpa.dupe(u8, n) else null;
+        if (self.accessible_name) |old| self.gpa.free(old);
+        self.accessible_name = new;
+        self.a11yChanged(.name);
     }
 
     /// Visible, and so are all its ancestors.
@@ -280,11 +299,24 @@ pub const Widget = struct {
 
     pub fn describe(self: *Widget) a11y.Info {
         var info = self.vtable.describe(self);
+        if (self.accessible_name) |n| info.name = n;
         info.disabled = !self.isEnabled();
         info.focused = self.flags.focused;
         info.focusable = self.flags.focusable;
         if (info.access_key == 0) info.access_key = self.access_key;
         return info;
+    }
+
+    /// Tells assistive technology that something it reads changed.
+    pub fn a11yChanged(self: *Widget, change: a11y.Change) void {
+        if (self.ui) |ui| ui.a11yChanged(self, 0, change);
+    }
+
+    /// Tells assistive technology that the focused item within this widget moved (lists,
+    /// grids: see `VTable.items`), or that this item became the selected one when the
+    /// widget isn't focused (a drop-down's list).
+    pub fn a11yItemMoved(self: *Widget) void {
+        if (self.ui) |ui| ui.a11yItemMoved(self);
     }
 
     // ------------------------------------------------------------ layout

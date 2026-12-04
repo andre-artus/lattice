@@ -105,7 +105,7 @@ fn addLattice(
     const mod = if (public) b.addModule(name, args) else b.createModule(args);
     mod.addOptions("lattice_options", opts);
     if (backend == .win32) {
-        for ([_][]const u8{ "kernel32", "user32", "advapi32", "ole32", "dwmapi", "d3d11", "dxgi", "d2d1", "dwrite", "imm32", "shcore" }) |lib| {
+        for ([_][]const u8{ "kernel32", "user32", "advapi32", "ole32", "dwmapi", "d3d11", "dxgi", "d2d1", "dwrite", "imm32", "shcore", "oleaut32", "uiautomationcore" }) |lib| {
             mod.linkSystemLibrary(lib, .{});
         }
     }

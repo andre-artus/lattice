@@ -9,6 +9,8 @@ const ev = @import("event.zig");
 const Theme = @import("theme.zig").Theme;
 const Callback = @import("callback.zig").Callback;
 const TipBody = @import("tooltip.zig").TipBody;
+const a11y = @import("a11y.zig");
+const a11y_tree = @import("a11y_tree.zig");
 
 const Point = gfx.Point;
 const Rect = gfx.Rect;
@@ -64,6 +66,9 @@ pub const Ui = struct {
     on_close_requested: Callback(*bool) = .none,
     /// The window is gone (the widget tree with it).
     on_closed: Callback(*Ui) = .none,
+    /// Widgets that assistive technology has asked about, by accessibility id.
+    a11y_ids: std.AutoHashMapUnmanaged(u32, *Widget) = .empty,
+    next_a11y_id: u32 = 0,
 
     const max_depth = 128;
     const tip_timer: usize = std.math.maxInt(usize);
@@ -93,6 +98,7 @@ pub const Ui = struct {
         self.syncTheme();
         self.window = try platform.Window.create(p, opts.window, .of(Ui, self, onPlatformEvent));
         self.window.?.setImeEnabled(false);
+        self.window.?.setAccessible(a11y_tree.tree(self));
         self.syncTheme();
         return self;
     }
@@ -100,8 +106,12 @@ pub const Ui = struct {
     /// Closes the window (if still open), frees the widget tree and the Ui.
     pub fn destroy(self: *Ui) void {
         if (self.tip) |t| t.destroy();
-        if (self.window) |w| w.destroy();
+        if (self.window) |w| {
+            w.setAccessible(null);
+            w.destroy();
+        }
         if (self.root) |r| r.destroy();
+        self.a11y_ids.deinit(self.gpa);
         self.timers.deinit(self.gpa);
         self.posted.deinit(self.gpa);
         self.gpa.destroy(self);
@@ -359,7 +369,47 @@ pub const Ui = struct {
             if (self.focused == new) new.bringIntoView();
         }
         if (self.window) |win| win.setImeEnabled(if (self.focused) |f| f.flags.text_input else false);
+        if (self.focused != null and self.focused == w) self.notifyFocus();
         self.invalidate();
+    }
+
+    // ------------------------------------------------------------ accessibility
+
+    /// The widget tree as assistive technology sees it.
+    pub fn accessTree(self: *Ui) a11y.Tree {
+        return a11y_tree.tree(self);
+    }
+
+    /// The accessibility node of `w` (or of one of its items).
+    pub fn a11yNode(self: *Ui, w: *Widget, item: u64) a11y.Node {
+        return a11y_tree.nodeOf(self, w, item);
+    }
+
+    fn a11yListening(self: *Ui) ?*platform.Window {
+        const win = self.window orelse return null;
+        return if (win.accessibleListening()) win else null;
+    }
+
+    fn notifyFocus(self: *Ui) void {
+        const win = self.a11yListening() orelse return;
+        if (a11y_tree.focusNode(self)) |n| win.notifyAccessible(.{ .focus = n });
+    }
+
+    pub fn a11yChanged(self: *Ui, w: *Widget, item: u64, change: a11y.Change) void {
+        const win = self.a11yListening() orelse return;
+        win.notifyAccessible(.{ .property = .{ .node = self.a11yNode(w, item), .change = change } });
+    }
+
+    pub fn a11yItemMoved(self: *Ui, w: *Widget) void {
+        if (self.focused == w) return self.notifyFocus();
+        const win = self.a11yListening() orelse return;
+        const it = w.vtable.items orelse return;
+        if (it.focused(w)) |x| win.notifyAccessible(.{ .selected = self.a11yNode(w, x) });
+    }
+
+    pub fn a11yNotify(self: *Ui, n: a11y.Notification) void {
+        const win = self.a11yListening() orelse return;
+        win.notifyAccessible(n);
     }
 
     /// Tells the input method where the caret is (window coordinates), so its candidate
@@ -634,6 +684,7 @@ pub const Ui = struct {
     /// A subtree is leaving the tree: drop every reference into it.
     pub fn forget(self: *Ui, w: *Widget) void {
         self.tree_version += 1;
+        if (self.a11y_ids.count() > 0) a11y_tree.forget(self, w);
         if (self.root == w) self.root = null;
         if (self.hovered) |h| if (w.isAncestorOrSelf(h)) {
             self.hovered = w.parent;

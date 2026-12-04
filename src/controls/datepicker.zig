@@ -327,7 +327,7 @@ pub const Calendar = struct {
         const S = struct {
             var buf: [16]u8 = undefined;
         };
-        return .{ .role = .grid, .name = "Calendar", .value = if (self.selected) |s| s.iso(&S.buf) else null };
+        return .{ .role = .calendar, .name = "Calendar", .value = if (self.selected) |s| s.iso(&S.buf) else null, .read_only = true };
     }
 };
 
@@ -375,6 +375,7 @@ pub const DatePicker = struct {
         .arrange = arrange,
         .event = event,
         .describe = describe,
+        .act = act,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*DatePicker {
@@ -456,6 +457,7 @@ pub const DatePicker = struct {
         self.box.setText(text) catch {};
         self.text_stale = self.base.ui == null;
         self.base.invalidate();
+        self.base.a11yChanged(.value);
     }
 
     /// Sets the value and, if it changed, tells on_change.
@@ -486,12 +488,14 @@ pub const DatePicker = struct {
         self.calendar.setView(start, self.value);
         _ = self.popup.show(self.base.localBounds(), .{ .w = Calendar.width, .h = Calendar.height }) catch return;
         self.button.base.invalidate();
+        self.base.a11yChanged(.expand);
     }
 
     pub fn close(self: *DatePicker) void {
         if (!self.popup.isOpen()) return;
         self.popup.hide();
         self.button.base.invalidate();
+        self.base.a11yChanged(.expand);
     }
 
     pub fn toggle(self: *DatePicker) void {
@@ -600,7 +604,26 @@ pub const DatePicker = struct {
 
     fn describe(w: *Widget) core.a11y.Info {
         const self = w.as(DatePicker);
-        return .{ .role = .combo_box, .name = "Date", .value = self.box.text() };
+        return .{
+            .role = .combo_box,
+            .name = "Date",
+            .value = self.box.text(),
+            .expand = if (self.isOpen()) .expanded else .collapsed,
+        };
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        const self = w.as(DatePicker);
+        switch (a) {
+            .expand => self.open(),
+            .collapse => self.close(),
+            .set_value => |s| {
+                self.box.setText(s) catch return false;
+                self.commitText();
+            },
+            else => return false,
+        }
+        return true;
     }
 };
 

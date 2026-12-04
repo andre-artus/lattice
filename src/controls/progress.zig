@@ -55,6 +55,7 @@ pub const ProgressBar = struct {
         if (x == self.value) return;
         self.value = x;
         self.base.invalidate();
+        self.base.a11yChanged(.range);
     }
 
     pub fn setIndeterminate(self: *ProgressBar, on: bool) void {
@@ -119,7 +120,9 @@ pub const ProgressBar = struct {
         }
     }
 
-    fn describe(_: *Widget) core.a11y.Info {
-        return .{ .role = .progress_bar };
+    fn describe(w: *Widget) core.a11y.Info {
+        const self = w.as(ProgressBar);
+        if (self.indeterminate) return .{ .role = .progress_bar };
+        return .{ .role = .progress_bar, .range = .{ .min = 0, .max = 100, .value = @round(self.value * 1000) / 10, .read_only = true } };
     }
 };

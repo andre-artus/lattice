@@ -11,6 +11,7 @@ const required = .{
         "setCursor", "isDark",     "Options",       "Kind",        "startTimer",
         "stopTimer", "showPopup",  "setImeEnabled", "setImeCaret", "finishIme",
         "setEnabled", "isEnabled", "activate",
+        "setAccessible", "accessibleListening", "notifyAccessible",
     } },
     .{ "Canvas", .{
         "clear",         "save",            "restore",     "translate",     "pushClip",

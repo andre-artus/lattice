@@ -5,8 +5,9 @@ macOS and Linux backends can be added later. No dependencies.
 
 ## Status
 
-Milestones 1 to 7: the platform layer, the widget layer, text input and lists, the rest of
-the standard control set, the DataGrid, and hardening; plus date and time pickers.
+Milestones 1 to 8: the platform layer, the widget layer, text input and lists, the rest of
+the standard control set, the DataGrid, hardening, and a UI Automation provider; plus date
+and time pickers.
 
 - `platform/win32`: a window class, per-monitor-v2 DPI, a dark title bar that follows the OS
   setting, and the message loop. Drawing is Direct2D 1.1 on a DXGI flip-model swap chain,
@@ -128,6 +129,32 @@ the standard control set, the DataGrid, and hardening; plus date and time picker
     invariants), plus awkward sizes and a check of the fast sort paths against a plain
     comparison sort.
 
+- Milestone 8, accessibility (UI Automation):
+  - The model: a widget describes itself (role, name, value, toggle, expand and range
+    state, enabled, selected) and handles actions (invoke, toggle, set value, select,
+    expand, focus, scroll into view). Widgets that draw their own items expose them as
+    nodes of their own: list and combo rows, tree items, tabs, menu items, and grid cells
+    with their column headers. A node is a value (`{ widget id, item }`); a stale one
+    reports "element not available" instead of crashing. `widget.setAccessibleName`
+    names a control that has no text of its own.
+  - `platform/win32/uia.zig` maps that onto UI Automation as a server-side provider
+    behind `WM_GETOBJECT`: control types and properties, navigation, hit-testing, focus,
+    and the Invoke, Toggle, Value, RangeValue, Selection, SelectionItem, ExpandCollapse,
+    Grid, GridItem, Table, TableItem and ScrollItem patterns. Events (focus, selection,
+    menus opened and closed, structure and property changes) are raised only while a
+    client listens.
+  - Events reach WinEvent-driven clients (screen readers, the MSAA bridge). UIA fires a
+    WinEvent for each raised event carrying a fresh non-negative object id, and the window
+    resolves it through `UiaReturnRawElementProvider`. Pure UIA COM clients (an
+    `IUIAutomation` event handler) see the tree, properties and patterns, but in testing
+    they did not get these events. A minimal stand-alone provider shows the same thing,
+    while WPF's events do arrive.
+  - Tests drive the tree through the headless backend: roles and names, item navigation,
+    actions, grid cells, and notifications.
+  - Gaps: no TextPattern (text boxes expose Value only), the NumberBox step buttons are
+    not invokable on their own, calendar days are not separate items, and controls
+    without text need `setAccessibleName`.
+
 - Date and time:
   - `datetime`: `Date` (days-since-epoch arithmetic, month steps that clamp the day, ISO
     text) and `Time`; formatting and parsing in a `Locale` (date order, separator, 12- or
@@ -175,11 +202,12 @@ exe.root_module.addImport("lattice", lattice.module("lattice"));
 src/root.zig                 public API
 src/datetime.zig             Date, Time, Locale; formatting and parsing
 src/gfx/                     types.zig, path.zig, root.zig
-src/platform/                root.zig (backend switch), event.zig, contract.zig
-src/platform/win32/          root.zig (Platform), window.zig, canvas.zig, text.zig, keys.zig
+src/platform/                root.zig (backend switch), event.zig, contract.zig, a11y.zig
+src/platform/win32/          root.zig (Platform), window.zig, canvas.zig, text.zig, keys.zig,
+                             uia.zig (UI Automation provider)
 src/platform/win32/bindings/ hand-written Win32/COM bindings (vtable slots noted)
 src/platform/headless/       test backend
-src/core/                    widget.zig, ui.zig, event.zig, theme.zig, a11y.zig, ...
+src/core/                    widget.zig, ui.zig, event.zig, theme.zig, a11y.zig, a11y_tree.zig, ...
 src/controls/                label, button, checkbox, panel, stack, grid, textbox (+ text_edit),
                              scrollbar, scrollview, listbox, combobox, datepicker, timepicker,
                              ...; tests*.zig

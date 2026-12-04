@@ -5,6 +5,7 @@ const std = @import("std");
 const options = @import("lattice_options");
 const contract = @import("contract.zig");
 pub const event = @import("event.zig");
+pub const a11y = @import("a11y.zig");
 pub const datetime = @import("../datetime.zig");
 
 pub const backend = options.backend;

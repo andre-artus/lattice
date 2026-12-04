@@ -83,6 +83,7 @@ pub const TreeView = struct {
         .paint = paint,
         .event = event,
         .describe = describe,
+        .items = &items_vt,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*TreeView {
@@ -180,9 +181,14 @@ pub const TreeView = struct {
         // Collapsing hides the selection: it moves up to the collapsed node.
         if (!on) if (self.selected) |s| if (s != node and isUnder(s, node)) {
             self.selected = node;
+            self.base.a11yItemMoved();
             self.on_select.call(self);
         };
         self.changed();
+        if (self.base.ui) |ui| {
+            ui.a11yChanged(&self.base, @intFromPtr(node), .expand);
+            ui.a11yNotify(.{ .children = ui.a11yNode(&self.base, @intFromPtr(node)) });
+        }
     }
 
     /// Expands every ancestor of `node`, selects it and scrolls to it (no callback).
@@ -194,6 +200,7 @@ pub const TreeView = struct {
         self.selected = node;
         if (node) |n| self.reveal(n);
         self.base.invalidate();
+        if (node != null) self.base.a11yItemMoved();
     }
 
     fn userSelect(self: *TreeView, node: *TreeNode) void {
@@ -489,7 +496,127 @@ pub const TreeView = struct {
     }
 
     fn describe(_: *Widget) core.a11y.Info {
-        return .{ .role = .tree };
+        return .{ .role = .tree, .selection = true };
+    }
+
+    // ------------------------------------------------------------ accessibility items
+    // An item is a node's address; only nodes on visible rows count.
+
+    const items_vt: core.a11y.Items = .{
+        .navigate = itemNavigate,
+        .exists = itemExists,
+        .describe = itemDescribe,
+        .rect = itemRect,
+        .hit = itemHit,
+        .act = itemAct,
+        .focused = itemFocused,
+        .selection = itemSelection,
+    };
+
+    fn nodeOf(item: u64) *TreeNode {
+        return @ptrFromInt(@as(usize, @intCast(item)));
+    }
+
+    fn itemOf(node: *const TreeNode) u64 {
+        return @intFromPtr(node);
+    }
+
+    fn siblingsOf(self: *TreeView, node: *const TreeNode) []*TreeNode {
+        return if (node.parent) |p| p.children.items else self.roots.items;
+    }
+
+    fn itemNavigate(w: *Widget, item: u64, d: core.a11y.Dir) ?u64 {
+        const self = w.as(TreeView);
+        if (item == 0) {
+            const top = self.roots.items;
+            if (top.len == 0) return null;
+            return switch (d) {
+                .first_child => itemOf(top[0]),
+                .last_child => itemOf(top[top.len - 1]),
+                else => null,
+            };
+        }
+        const node = nodeOf(item);
+        const kids = node.children.items;
+        switch (d) {
+            .parent => return if (node.parent) |p| itemOf(p) else 0,
+            .first_child => return if (node.expanded and kids.len > 0) itemOf(kids[0]) else null,
+            .last_child => return if (node.expanded and kids.len > 0) itemOf(kids[kids.len - 1]) else null,
+            .next, .prev => {
+                const sibs = self.siblingsOf(node);
+                const i = std.mem.indexOfScalar(*TreeNode, sibs, node) orelse return null;
+                if (d == .next) return if (i + 1 < sibs.len) itemOf(sibs[i + 1]) else null;
+                return if (i > 0) itemOf(sibs[i - 1]) else null;
+            },
+        }
+    }
+
+    fn itemExists(w: *Widget, item: u64) bool {
+        const self = w.as(TreeView);
+        self.flatten();
+        for (self.rows.items) |r| if (itemOf(r) == item) return true;
+        return false;
+    }
+
+    fn itemDescribe(w: *Widget, item: u64) core.a11y.Info {
+        const self = w.as(TreeView);
+        const node = nodeOf(item);
+        const sibs = self.siblingsOf(node);
+        return .{
+            .role = .tree_item,
+            .name = node.text,
+            .expand = if (!node.hasChildren()) .leaf else if (node.expanded) .expanded else .collapsed,
+            .selectable = true,
+            .selected = self.selected == node,
+            .level = node.depth() + 1,
+            .position = (std.mem.indexOfScalar(*TreeNode, sibs, node) orelse 0) + 1,
+            .set_size = sibs.len,
+        };
+    }
+
+    fn itemRect(w: *Widget, item: u64) ?gfx.Rect {
+        const self = w.as(TreeView);
+        const i = self.rowOf(nodeOf(item)) orelse return null;
+        const v = self.viewRect();
+        const rh = self.rowHeight();
+        const r: gfx.Rect = .{ .x = v.x, .y = v.y + @as(f32, @floatFromInt(i)) * rh - self.offset, .w = v.w, .h = rh };
+        if (r.bottom() <= v.y or r.y >= v.bottom()) return null;
+        return r;
+    }
+
+    fn itemHit(w: *Widget, p: gfx.Point) ?u64 {
+        const self = w.as(TreeView);
+        const i = self.rowAt(p) orelse return null;
+        return itemOf(self.rows.items[i]);
+    }
+
+    fn itemAct(w: *Widget, _: *Ui, item: u64, a: core.a11y.Action) bool {
+        const self = w.as(TreeView);
+        const node = nodeOf(item);
+        switch (a) {
+            .select, .add_to_selection, .focus => self.userSelect(node),
+            .expand => {
+                if (!node.hasChildren()) return false;
+                self.setExpanded(node, true);
+            },
+            .collapse => {
+                if (!node.hasChildren()) return false;
+                self.setExpanded(node, false);
+            },
+            .scroll_into_view => self.reveal(node),
+            else => return false,
+        }
+        return true;
+    }
+
+    fn itemFocused(w: *Widget) ?u64 {
+        return if (w.as(TreeView).selected) |s| itemOf(s) else null;
+    }
+
+    fn itemSelection(w: *Widget, out: []u64) usize {
+        const s = w.as(TreeView).selected orelse return 0;
+        if (out.len > 0) out[0] = itemOf(s);
+        return 1;
     }
 };
 

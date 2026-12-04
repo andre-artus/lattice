@@ -11,6 +11,9 @@ const imm = @import("bindings/imm32.zig");
 const keys = @import("keys.zig");
 const root = @import("root.zig");
 const Canvas = @import("canvas.zig").Canvas;
+const uia = @import("uia.zig");
+const uia_b = @import("bindings/uia.zig");
+const a11y = @import("../a11y.zig");
 
 const Point = types.Point;
 const Size = types.Size;
@@ -51,6 +54,8 @@ pub const Window = struct {
     unfitted: ?Size = null,
     /// Mouse input falls through to the window below (tooltips).
     click_through: bool = false,
+    /// Shared with the UI Automation providers handed out for this window.
+    a11y_host: ?*uia.Host = null,
 
     pub const Kind = enum {
         normal,
@@ -404,6 +409,25 @@ pub const Window = struct {
     }
 
     /// The window currently uses dark mode (follows the OS setting).
+    /// Hands over the tree that UI Automation clients see (null: none).
+    pub fn setAccessible(self: *Window, t: ?a11y.Tree) void {
+        if (self.a11y_host == null) {
+            if (t == null) return;
+            self.a11y_host = uia.Host.create(self) catch return;
+        }
+        self.a11y_host.?.tree = t;
+    }
+
+    /// A UI Automation client (a screen reader, say) is listening for events.
+    pub fn accessibleListening(self: *const Window) bool {
+        const h = self.a11y_host orelse return false;
+        return h.listening();
+    }
+
+    pub fn notifyAccessible(self: *Window, n: a11y.Notification) void {
+        if (self.a11y_host) |h| h.notify(n);
+    }
+
     pub fn isDark(self: *const Window) bool {
         return self.dark;
     }
@@ -524,6 +548,10 @@ pub const Window = struct {
                 return 0;
             },
             u.WM_DESTROY => {
+                if (self.a11y_host) |h| {
+                    self.a11y_host = null;
+                    h.detach();
+                }
                 self.send(.destroyed);
                 self.releaseSurfaces(true);
                 self.platform.removeWindow(self);
@@ -538,6 +566,7 @@ pub const Window = struct {
                 self.send(.moved);
                 return 0;
             },
+            uia_b.WM_GETOBJECT => if (self.a11y_host) |h| return h.getObject(hwnd, wp, lp) else return null,
             u.WM_MOUSEACTIVATE => if (self.kind == .popup) return u.MA_NOACTIVATE else return null,
             u.WM_NCHITTEST => if (self.click_through) return u.HTTRANSPARENT else return null,
             u.WM_TIMER => {

@@ -116,6 +116,7 @@ pub const ListBox = struct {
         .paint = paint,
         .event = event,
         .describe = describe,
+        .items = &items_vt,
     };
 
     const pad_y: f32 = 4;
@@ -221,6 +222,7 @@ pub const ListBox = struct {
             self.anchor = null;
         }
         self.base.invalidate();
+        if (i != null) self.base.a11yItemMoved();
     }
 
     /// Scrolls so item `i` is fully visible.
@@ -292,6 +294,7 @@ pub const ListBox = struct {
         self.current = idx;
         self.ensureVisible(idx);
         self.base.invalidate();
+        self.base.a11yItemMoved();
         if (changed) self.on_select.call(self);
     }
 
@@ -445,6 +448,7 @@ pub const ListBox = struct {
                         self.selected.toggle(row);
                         self.current = row;
                         self.anchor = row;
+                        self.base.a11yItemMoved();
                         self.on_select.call(self);
                     } else {
                         self.moveCurrent(row, if (self.multiple) b.mods else .{});
@@ -563,8 +567,97 @@ pub const ListBox = struct {
         }
     }
 
-    fn describe(_: *Widget) core.a11y.Info {
-        return .{ .role = .list };
+    fn describe(w: *Widget) core.a11y.Info {
+        return .{ .role = .list, .selection = true, .multiple = w.as(ListBox).multiple };
+    }
+
+    // ------------------------------------------------------------ accessibility items
+    // Item k is row k - 1.
+
+    const items_vt: core.a11y.Items = .{
+        .navigate = itemNavigate,
+        .exists = itemExists,
+        .describe = itemDescribe,
+        .rect = itemRect,
+        .hit = itemHit,
+        .act = itemAct,
+        .focused = itemFocused,
+        .selection = itemSelection,
+    };
+
+    fn itemNavigate(w: *Widget, item: u64, d: core.a11y.Dir) ?u64 {
+        return core.a11y.flatNavigate(w.as(ListBox).count(), item, d);
+    }
+
+    fn itemExists(w: *Widget, item: u64) bool {
+        return item >= 1 and item <= w.as(ListBox).count();
+    }
+
+    fn itemDescribe(w: *Widget, item: u64) core.a11y.Info {
+        const self = w.as(ListBox);
+        const i: usize = @intCast(item - 1);
+        return .{
+            .role = .list_item,
+            .name = self.itemText(i),
+            .selectable = true,
+            .selected = self.isSelected(i),
+            .position = i + 1,
+            .set_size = self.count(),
+        };
+    }
+
+    fn itemRect(w: *Widget, item: u64) ?gfx.Rect {
+        const self = w.as(ListBox);
+        const v = self.viewRect();
+        const rh = self.rowHeight();
+        const r: gfx.Rect = .{ .x = v.x, .y = v.y + @as(f32, @floatFromInt(item - 1)) * rh - self.offset, .w = v.w, .h = rh };
+        if (r.bottom() <= v.y or r.y >= v.bottom()) return null;
+        return r;
+    }
+
+    fn itemHit(w: *Widget, p: gfx.Point) ?u64 {
+        return if (w.as(ListBox).rowAt(p)) |i| i + 1 else null;
+    }
+
+    fn itemAct(w: *Widget, _: *Ui, item: u64, a: core.a11y.Action) bool {
+        const self = w.as(ListBox);
+        const i: usize = @intCast(item - 1);
+        switch (a) {
+            .select => self.moveCurrent(i, .{}),
+            .add_to_selection, .remove_from_selection => {
+                const on = a == .add_to_selection;
+                if (!self.multiple) {
+                    if (!on or self.selectedCount() > 1) return false;
+                    if (self.selectedIndex()) |s| if (s != i) return false;
+                    self.moveCurrent(i, .{});
+                    return true;
+                }
+                self.syncCount();
+                if (self.isSelected(i) == on) return true;
+                self.selected.setValue(i, on);
+                self.base.invalidate();
+                if (w.ui) |ui| ui.a11yChanged(w, item, .selected);
+                self.on_select.call(self);
+            },
+            .focus => self.moveCurrent(i, .{ .ctrl = self.multiple }),
+            .scroll_into_view => self.ensureVisible(i),
+            else => return false,
+        }
+        return true;
+    }
+
+    fn itemFocused(w: *Widget) ?u64 {
+        return if (w.as(ListBox).current) |c| c + 1 else null;
+    }
+
+    fn itemSelection(w: *Widget, out: []u64) usize {
+        const self = w.as(ListBox);
+        var n: usize = 0;
+        var it = self.selected.iterator(.{});
+        while (it.next()) |i| : (n += 1) {
+            if (n < out.len) out[n] = i + 1;
+        }
+        return n;
     }
 };
 

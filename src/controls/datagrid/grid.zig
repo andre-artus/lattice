@@ -130,6 +130,8 @@ pub const DataGrid = struct {
     cache: Cache = .empty,
     cache_style: gfx.TextStyle = .{},
     frame: u32 = 0,
+    /// Text handed to assistive technology (a cell's or a group header's).
+    a11y_buf: [3 * DataSource.scratch_len]u8 = undefined,
     on_sort: core.Callback(*DataGrid),
     on_current_change: core.Callback(*DataGrid),
     on_selection_change: core.Callback(*DataGrid),
@@ -204,6 +206,7 @@ pub const DataGrid = struct {
         .paint = paint,
         .event = event,
         .describe = describe,
+        .items = &items_vt,
     };
 
     pub const cell_pad: f32 = 10;
@@ -556,6 +559,10 @@ pub const DataGrid = struct {
         self.view.setExpanded(self.base.gpa, gi, expanded);
         self.restoreCurrent(keep);
         self.base.invalidateLayout();
+        if (self.base.ui) |ui| {
+            ui.a11yChanged(&self.base, Item.ofRow(row), .expand);
+            ui.a11yNotify(.{ .children = ui.a11yNode(&self.base, 0) });
+        }
     }
 
     pub fn setAllGroupsExpanded(self: *DataGrid, expanded: bool) void {
@@ -655,6 +662,7 @@ pub const DataGrid = struct {
         self.current = p;
         if (p != null) self.revealCurrent();
         self.base.invalidate();
+        if (!same and p != null) self.base.a11yItemMoved();
         return !same;
     }
 
@@ -1633,6 +1641,19 @@ pub const DataGrid = struct {
         }
     }
 
+    /// "Column: value" for a group header.
+    fn groupLabel(self: *const DataGrid, g: view_mod.Group, gf: usize, gcol: ?usize, out: *[DataSource.scratch_len * 3]u8) []const u8 {
+        var scratch: [DataSource.scratch_len]u8 = undefined;
+        const fbuf = out[2 * DataSource.scratch_len ..];
+        const first_row = self.view.order.items[g.start];
+        const v = self.source.cell(first_row, gf, &scratch);
+        const fmt: Format = if (gcol) |ci| self.formatOf(&self.columns.items[ci]) else .{ .locale = self.userLocale() };
+        var value_text = source_mod.formatValue(v, fmt, fbuf);
+        if (value_text.len == 0) value_text = "(blank)";
+        const title = if (gcol) |ci| self.columns.items[ci].title else "Group";
+        return std.fmt.bufPrint(out[0 .. 2 * DataSource.scratch_len], "{s}: {s}", .{ title, value_text }) catch value_text;
+    }
+
     /// Group header rows in one row band: chevron, "Column: value" and the row count.
     fn paintGroupRows(self: *DataGrid, ctx: *core.PaintContext, rb: Band) void {
         if (!self.view.isGrouped() or rb.end <= rb.first or rb.hi <= rb.lo) return;
@@ -1664,15 +1685,7 @@ pub const DataGrid = struct {
             drawChevron(c, .{ .x = r.x + group_chevron_w / 2, .y = y + rh / 2 }, g.expanded, muted);
 
             var label_buf: [DataSource.scratch_len * 3]u8 = undefined;
-            var scratch: [DataSource.scratch_len]u8 = undefined;
-            var fbuf: [DataSource.scratch_len]u8 = undefined;
-            const first_row = self.view.order.items[g.start];
-            const v = self.source.cell(first_row, gf, &scratch);
-            const fmt: Format = if (gcol) |ci| self.formatOf(&self.columns.items[ci]) else .{ .locale = self.userLocale() };
-            var value_text = source_mod.formatValue(v, fmt, &fbuf);
-            if (value_text.len == 0) value_text = "(blank)";
-            const title = if (gcol) |ci| self.columns.items[ci].title else "Group";
-            const label = std.fmt.bufPrint(&label_buf, "{s}: {s}", .{ title, value_text }) catch value_text;
+            const label = self.groupLabel(g, gf, gcol, &label_buf);
             var x = r.x + group_chevron_w;
             if (gfx.TextLayout.init(ctx.ui.textSystem(), label, t.body_strong, .{ .max_width = @max(0, r.w - group_chevron_w - 100), .ellipsis = true })) |l| {
                 var layout = l;
@@ -2077,8 +2090,300 @@ pub const DataGrid = struct {
         }
     }
 
-    fn describe(_: *Widget) core.a11y.Info {
-        return .{ .role = .grid };
+    fn describe(w: *Widget) core.a11y.Info {
+        const self = w.as(DataGrid);
+        return .{
+            .role = .grid,
+            .grid = .{ .rows = self.rowCount(), .cols = self.columnCount() },
+            .selection = true,
+            .multiple = self.multi_select,
+        };
+    }
+
+    // ------------------------------------------------------------ accessibility items
+    // The header (with a column header per column), then a row per view row (group
+    // headers included), each holding its cells. See `Item` for the numbering.
+
+    const Item = struct {
+        const Kind = enum(u2) { none, header, row, cell };
+        kind: Kind,
+        row: usize = 0,
+        /// For the header: 0 is the header itself, c + 1 column c's header.
+        col: usize = 0,
+
+        const col_bits = 20;
+        const row_bits = 62 - col_bits;
+
+        fn decode(x: u64) Item {
+            return .{
+                .kind = @enumFromInt(@as(u2, @intCast(x >> 62))),
+                .row = @intCast((x >> col_bits) & ((@as(u64, 1) << row_bits) - 1)),
+                .col = @intCast(x & ((@as(u64, 1) << col_bits) - 1)),
+            };
+        }
+
+        fn encode(it: Item) u64 {
+            return (@as(u64, @intFromEnum(it.kind)) << 62) | (@as(u64, @intCast(it.row)) << col_bits) | @as(u64, @intCast(it.col));
+        }
+
+        const header: u64 = encode(.{ .kind = .header });
+        fn colHeader(c: usize) u64 {
+            return encode(.{ .kind = .header, .col = c + 1 });
+        }
+        fn ofRow(r: usize) u64 {
+            return encode(.{ .kind = .row, .row = r });
+        }
+        fn ofCell(r: usize, c: usize) u64 {
+            return encode(.{ .kind = .cell, .row = r, .col = c });
+        }
+    };
+
+    const items_vt: core.a11y.Items = .{
+        .navigate = itemNavigate,
+        .exists = itemExists,
+        .describe = itemDescribe,
+        .rect = itemRect,
+        .hit = itemHit,
+        .act = itemAct,
+        .focused = itemFocused,
+        .cell = itemCell,
+        .column_header = itemColumnHeader,
+        .selection = itemSelection,
+    };
+
+    fn isGroupRow(self: *const DataGrid, r: usize) bool {
+        return self.view.sourceRow(r) == null;
+    }
+
+    fn itemNavigate(w: *Widget, x: u64, d: core.a11y.Dir) ?u64 {
+        const self = w.as(DataGrid);
+        const n = self.rowCount();
+        const m = self.columnCount();
+        if (x == 0) return switch (d) {
+            .first_child => Item.header,
+            .last_child => if (n > 0) Item.ofRow(n - 1) else Item.header,
+            else => null,
+        };
+        const it = Item.decode(x);
+        switch (it.kind) {
+            .none => return null,
+            .header => if (it.col == 0) return switch (d) {
+                .parent, .prev => if (d == .parent) 0 else null,
+                .next => if (n > 0) Item.ofRow(0) else null,
+                .first_child => if (m > 0) Item.colHeader(0) else null,
+                .last_child => if (m > 0) Item.colHeader(m - 1) else null,
+            } else {
+                const c = it.col - 1;
+                return switch (d) {
+                    .parent => Item.header,
+                    .next => if (c + 1 < m) Item.colHeader(c + 1) else null,
+                    .prev => if (c > 0) Item.colHeader(c - 1) else null,
+                    else => null,
+                };
+            },
+            .row => {
+                const has_cells = m > 0 and !self.isGroupRow(it.row);
+                return switch (d) {
+                    .parent => 0,
+                    .next => if (it.row + 1 < n) Item.ofRow(it.row + 1) else null,
+                    .prev => if (it.row > 0) Item.ofRow(it.row - 1) else Item.header,
+                    .first_child => if (has_cells) Item.ofCell(it.row, 0) else null,
+                    .last_child => if (has_cells) Item.ofCell(it.row, m - 1) else null,
+                };
+            },
+            .cell => return switch (d) {
+                .parent => Item.ofRow(it.row),
+                .next => if (it.col + 1 < m) Item.ofCell(it.row, it.col + 1) else null,
+                .prev => if (it.col > 0) Item.ofCell(it.row, it.col - 1) else null,
+                else => null,
+            },
+        }
+    }
+
+    fn itemExists(w: *Widget, x: u64) bool {
+        const self = w.as(DataGrid);
+        const it = Item.decode(x);
+        return switch (it.kind) {
+            .none => false,
+            .header => it.col <= self.columnCount(),
+            .row => it.row < self.rowCount(),
+            .cell => it.row < self.rowCount() and it.col < self.columnCount() and !self.isGroupRow(it.row),
+        };
+    }
+
+    fn cellEditable(self: *const DataGrid, p: CellPos) bool {
+        return !self.read_only and !self.isGroupRow(p.row) and self.editorAt(p) != .none;
+    }
+
+    fn itemDescribe(w: *Widget, x: u64) core.a11y.Info {
+        const self = w.as(DataGrid);
+        const it = Item.decode(x);
+        switch (it.kind) {
+            .none => return .{},
+            .header => {
+                if (it.col == 0) return .{ .role = .header };
+                const c = it.col - 1;
+                const col = &self.columns.items[c];
+                return .{ .role = .column_header, .name = col.title, .invokable = col.sortable, .position = it.col, .set_size = self.columnCount() };
+            },
+            .row => {
+                if (self.isGroupRow(it.row)) {
+                    const gi = switch (self.view.entry(it.row)) {
+                        .group => |g| g,
+                        .row => unreachable,
+                    };
+                    const g = self.view.groups.items[gi];
+                    const gf = self.view.group_field.?;
+                    return .{
+                        .role = .data_item,
+                        .name = self.groupLabel(g, gf, self.columnOfField(gf), &self.a11y_buf),
+                        .expand = if (g.expanded) .expanded else .collapsed,
+                        .position = it.row + 1,
+                        .set_size = self.rowCount(),
+                    };
+                }
+                const name = if (self.columnCount() > 0) self.cellText(it.row, 0, self.a11y_buf[0 .. 2 * DataSource.scratch_len]) else "";
+                return .{ .role = .data_item, .name = name, .position = it.row + 1, .set_size = self.rowCount() };
+            },
+            .cell => {
+                const p: CellPos = .{ .row = it.row, .col = it.col };
+                const text = self.cellText(it.row, it.col, self.a11y_buf[0 .. 2 * DataSource.scratch_len]);
+                return .{
+                    .role = .grid_cell,
+                    .name = text,
+                    .value = text,
+                    .read_only = !self.cellEditable(p),
+                    .cell = .{ .row = it.row, .col = it.col },
+                    .selectable = true,
+                    .selected = self.isSelected(it.row, it.col),
+                };
+            },
+        }
+    }
+
+    fn itemRect(w: *Widget, x: u64) ?gfx.Rect {
+        const self = w.as(DataGrid);
+        const it = Item.decode(x);
+        const r: gfx.Rect = switch (it.kind) {
+            .none => return null,
+            .header => blk: {
+                const hr = self.headerRect();
+                if (it.col == 0) break :blk hr;
+                const c = it.col - 1;
+                const clip: gfx.Rect = if (c < self.frozenCols()) .{ .x = self.body.x, .y = hr.y, .w = self.frozenW(), .h = hr.h } else .{ .x = self.body.x + self.frozenW(), .y = hr.y, .w = @max(0, self.body.w - self.frozenW()), .h = hr.h };
+                break :blk (gfx.Rect{ .x = self.colX(c), .y = hr.y, .w = self.columns.items[c].width, .h = hr.h }).intersect(clip);
+            },
+            .row => blk: {
+                const y = self.rowY(it.row);
+                const clip_top = if (it.row < self.frozenRows()) self.body.y else self.body.y + self.frozenH();
+                const row_r: gfx.Rect = .{ .x = self.body.x, .y = y, .w = @min(self.body.w, self.totalWidth()), .h = self.rowHeight() };
+                break :blk row_r.intersect(.{ .x = self.body.x, .y = clip_top, .w = self.body.w, .h = @max(0, self.body.bottom() - clip_top) });
+            },
+            .cell => blk: {
+                const p: CellPos = .{ .row = it.row, .col = it.col };
+                break :blk self.cellRect(p).intersect(self.paneClip(p));
+            },
+        };
+        return if (r.w <= 0 or r.h <= 0) null else r;
+    }
+
+    fn itemHit(w: *Widget, p: gfx.Point) ?u64 {
+        const self = w.as(DataGrid);
+        return switch (self.hitAt(p)) {
+            .header, .edge => |c| Item.colHeader(c),
+            .cell => |c| if (self.isGroupRow(c.row)) Item.ofRow(c.row) else Item.ofCell(c.row, c.col),
+            else => null,
+        };
+    }
+
+    fn itemAct(w: *Widget, _: *Ui, x: u64, a: core.a11y.Action) bool {
+        const self = w.as(DataGrid);
+        const it = Item.decode(x);
+        switch (it.kind) {
+            .none => return false,
+            .header => {
+                if (it.col == 0) return a == .scroll_into_view;
+                const c = it.col - 1;
+                switch (a) {
+                    .invoke => {
+                        if (!self.columns.items[c].sortable) return false;
+                        self.sortClick(c, false);
+                    },
+                    .scroll_into_view => self.scrollToColumn(c),
+                    else => return false,
+                }
+            },
+            .row => switch (a) {
+                .scroll_into_view => self.scrollToRow(it.row),
+                .select, .focus => self.moveCurrent(.{ .row = it.row, .col = if (self.current) |cur| cur.col else 0 }),
+                .expand, .collapse => {
+                    if (!self.isGroupRow(it.row)) return false;
+                    self.setGroupExpanded(it.row, a == .expand);
+                },
+                else => return false,
+            },
+            .cell => {
+                const p: CellPos = .{ .row = it.row, .col = it.col };
+                switch (a) {
+                    .select, .focus => self.moveCurrent(p),
+                    .add_to_selection => {
+                        if (self.isSelected(p.row, p.col)) return true;
+                        if (!self.multi_select) return false;
+                        self.selectTo(p, .{ .ctrl = true });
+                    },
+                    .scroll_into_view => {
+                        self.scrollToRow(p.row);
+                        self.scrollToColumn(p.col);
+                    },
+                    .set_value => |s| {
+                        if (!self.cellEditable(p)) return false;
+                        if (self.isEditing()) self.cancelEdit();
+                        if (!self.storeText(p, s, true)) return false;
+                        if (self.base.ui) |ui| ui.a11yChanged(&self.base, x, .value);
+                    },
+                    else => return false,
+                }
+            },
+        }
+        return true;
+    }
+
+    fn itemFocused(w: *Widget) ?u64 {
+        const self = w.as(DataGrid);
+        const c = self.current orelse return null;
+        return if (self.isGroupRow(c.row)) Item.ofRow(c.row) else Item.ofCell(c.row, c.col);
+    }
+
+    fn itemCell(w: *Widget, row: usize, col: usize) ?u64 {
+        const self = w.as(DataGrid);
+        if (row >= self.rowCount() or col >= self.columnCount()) return null;
+        return if (self.isGroupRow(row)) Item.ofRow(row) else Item.ofCell(row, col);
+    }
+
+    fn itemColumnHeader(w: *Widget, col: usize) ?u64 {
+        return if (col < w.as(DataGrid).columnCount()) Item.colHeader(col) else null;
+    }
+
+    fn itemSelection(w: *Widget, out: []u64) usize {
+        const self = w.as(DataGrid);
+        var total: usize = 0;
+        for (self.selection.ranges.items) |r| {
+            var row = r.top;
+            while (row <= r.bottom) : (row += 1) {
+                if (self.isGroupRow(row)) continue;
+                var col = r.left;
+                while (col <= r.right) : (col += 1) {
+                    if (total < out.len) out[total] = Item.ofCell(row, col);
+                    total += 1;
+                }
+                // Past what fits: count the rest without walking every row.
+                if (total >= out.len) {
+                    total += (r.bottom - row) * r.cols();
+                    break;
+                }
+            }
+        }
+        return total;
     }
 };
 

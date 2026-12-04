@@ -62,6 +62,7 @@ pub const ComboBox = struct {
         .event = event,
         .activate = activate,
         .describe = describe,
+        .act = act,
     };
 
     const chevron_w: f32 = 32;
@@ -153,6 +154,7 @@ pub const ComboBox = struct {
         }
         self.cache.drop();
         self.base.invalidate();
+        self.base.a11yChanged(.value);
     }
 
     pub fn setItems(self: *ComboBox, items: []const []const u8) !void {
@@ -183,6 +185,7 @@ pub const ComboBox = struct {
         const w = @max(self.base.bounds.w, 120);
         _ = self.popup.show(self.base.localBounds(), .{ .w = w, .h = h }) catch return;
         self.base.invalidate();
+        self.base.a11yChanged(.expand);
         self.on_opened.call(self);
     }
 
@@ -191,6 +194,7 @@ pub const ComboBox = struct {
         if (!self.popup.isOpen()) return;
         self.popup.hide();
         self.base.invalidate();
+        self.base.a11yChanged(.expand);
     }
 
     pub fn toggle(self: *ComboBox) void {
@@ -233,6 +237,7 @@ pub const ComboBox = struct {
 
     fn onDismissed(self: *ComboBox, _: *core.Popup) void {
         self.base.invalidate();
+        self.base.a11yChanged(.expand);
     }
 
     fn onText(self: *ComboBox, tb: *TextBox) void {
@@ -431,7 +436,27 @@ pub const ComboBox = struct {
 
     fn describe(w: *Widget) core.a11y.Info {
         const self = w.as(ComboBox);
-        return .{ .role = .combo_box, .name = self.placeholder, .value = self.text() };
+        return .{
+            .role = .combo_box,
+            .name = self.placeholder,
+            .value = self.text(),
+            .read_only = self.text_box == null,
+            .expand = if (self.isOpen()) .expanded else .collapsed,
+        };
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        const self = w.as(ComboBox);
+        switch (a) {
+            .expand => self.open(),
+            .collapse => self.close(),
+            .set_value => {
+                const tb = self.text_box orelse return false;
+                return tb.base.vtable.act.?(&tb.base, w.ui.?, a);
+            },
+            else => return false,
+        }
+        return true;
     }
 };
 

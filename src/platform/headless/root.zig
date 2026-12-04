@@ -7,6 +7,7 @@ const types = @import("../../gfx/types.zig");
 const Path = @import("../../gfx/path.zig").Path;
 const event = @import("../event.zig");
 const datetime = @import("../../datetime.zig");
+const a11y = @import("../a11y.zig");
 
 const Point = types.Point;
 const Size = types.Size;
@@ -164,6 +165,11 @@ pub const Window = struct {
     close_pending: bool = false,
     /// What the last paint drew.
     last_frame: std.ArrayList(Canvas.Command) = .empty,
+    /// The accessibility tree the Ui handed over.
+    access_tree: ?a11y.Tree = null,
+    /// Tests set this to receive notifications in `a11y_log`, as if a screen reader ran.
+    a11y_listening: bool = false,
+    a11y_log: std.ArrayList(a11y.Notification) = .empty,
 
     pub const Kind = enum { normal, popup, dialog };
 
@@ -214,6 +220,7 @@ pub const Window = struct {
         self.timers.deinit(p.gpa);
         for (self.last_frame.items) |*c| c.deinit(p.gpa);
         self.last_frame.deinit(p.gpa);
+        self.a11y_log.deinit(p.gpa);
         p.gpa.destroy(self);
     }
     /// Asks the window to close: Platform.run() sends close_requested and destroys it
@@ -284,6 +291,15 @@ pub const Window = struct {
     }
     pub fn isDark(self: *const Window) bool {
         return self.platform.dark;
+    }
+    pub fn setAccessible(self: *Window, t: ?a11y.Tree) void {
+        self.access_tree = t;
+    }
+    pub fn accessibleListening(self: *const Window) bool {
+        return self.a11y_listening;
+    }
+    pub fn notifyAccessible(self: *Window, n: a11y.Notification) void {
+        self.a11y_log.append(self.platform.gpa, n) catch {};
     }
 
     // ------------------------------------------------------------ test drivers

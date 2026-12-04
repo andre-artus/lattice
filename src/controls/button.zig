@@ -39,6 +39,7 @@ pub const Button = struct {
         .event = event,
         .activate = activate,
         .describe = describe,
+        .act = act,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*Button {
@@ -150,6 +151,12 @@ pub const Button = struct {
 
     fn describe(w: *Widget) core.a11y.Info {
         const self = w.as(Button);
-        return .{ .role = .button, .name = self.caption.text, .access_key = self.caption.key };
+        return .{ .role = .button, .name = self.caption.text, .access_key = self.caption.key, .invokable = true };
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        if (a != .invoke) return false;
+        w.as(Button).click();
+        return true;
     }
 };

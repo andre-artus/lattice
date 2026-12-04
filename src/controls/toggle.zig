@@ -43,6 +43,7 @@ pub const ToggleSwitch = struct {
         .event = event,
         .activate = activate,
         .describe = describe,
+        .act = act,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*ToggleSwitch {
@@ -71,6 +72,7 @@ pub const ToggleSwitch = struct {
         if (self.on == on) return;
         self.on = on;
         self.base.invalidate();
+        self.base.a11yChanged(.toggle);
     }
 
     /// Flips the state as a click would, and runs on_change.
@@ -78,7 +80,14 @@ pub const ToggleSwitch = struct {
         if (!self.base.isEnabled()) return;
         self.on = !self.on;
         self.base.invalidate();
+        self.base.a11yChanged(.toggle);
         self.on_change.call(self);
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        if (a != .toggle) return false;
+        w.as(ToggleSwitch).toggle();
+        return true;
     }
 
     fn stateText(self: *const ToggleSwitch) []const u8 {

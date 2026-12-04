@@ -39,6 +39,7 @@ pub const CheckBox = struct {
         .event = event,
         .activate = activate,
         .describe = describe,
+        .act = act,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*CheckBox {
@@ -70,6 +71,7 @@ pub const CheckBox = struct {
         if (self.state == s) return;
         self.state = s;
         self.base.invalidate();
+        self.base.a11yChanged(.toggle);
     }
 
     pub fn setChecked(self: *CheckBox, on: bool) void {
@@ -85,7 +87,14 @@ pub const CheckBox = struct {
             .indeterminate => .unchecked,
         };
         self.base.invalidate();
+        self.base.a11yChanged(.toggle);
         self.on_change.call(self);
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        if (a != .toggle) return false;
+        w.as(CheckBox).toggle();
+        return true;
     }
 
     fn destroy(w: *Widget) void {

@@ -36,6 +36,7 @@ pub const Slider = struct {
         .paint = paint,
         .event = event,
         .describe = describe,
+        .act = act,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*Slider {
@@ -73,6 +74,7 @@ pub const Slider = struct {
         if (x == self.value) return;
         self.value = x;
         self.base.invalidate();
+        self.base.a11yChanged(.range);
     }
 
     /// Sets the value as the user would: runs on_change when it changes.
@@ -182,7 +184,22 @@ pub const Slider = struct {
     }
 
     fn describe(w: *Widget) core.a11y.Info {
-        _ = w;
-        return .{ .role = .slider };
+        const self = w.as(Slider);
+        const step = self.keyStep();
+        return .{ .role = .slider, .range = .{
+            .min = self.min,
+            .max = self.max,
+            .value = self.value,
+            .small_step = step,
+            .large_step = @max(step, (self.max - self.min) / 10),
+        } };
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        switch (a) {
+            .set_range => |v| w.as(Slider).userSet(v),
+            else => return false,
+        }
+        return true;
     }
 };

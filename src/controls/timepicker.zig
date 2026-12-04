@@ -55,6 +55,7 @@ pub const TimePicker = struct {
         .arrange = arrange,
         .event = event,
         .describe = describe,
+        .act = act,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*TimePicker {
@@ -176,6 +177,7 @@ pub const TimePicker = struct {
             self.combo.setSelected(null);
         }
         self.base.invalidate();
+        self.base.a11yChanged(.value);
     }
 
     fn change(self: *TimePicker, t: ?Time) void {
@@ -280,6 +282,25 @@ pub const TimePicker = struct {
 
     fn describe(w: *Widget) core.a11y.Info {
         const self = w.as(TimePicker);
-        return .{ .role = .combo_box, .name = "Time", .value = self.combo.text() };
+        return .{
+            .role = .combo_box,
+            .name = "Time",
+            .value = self.combo.text(),
+            .expand = if (self.isOpen()) .expanded else .collapsed,
+        };
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        const self = w.as(TimePicker);
+        switch (a) {
+            .expand => self.combo.open(),
+            .collapse => self.combo.close(),
+            .set_value => |s| {
+                self.combo.text_box.?.setText(s) catch return false;
+                self.commitText();
+            },
+            else => return false,
+        }
+        return true;
     }
 };

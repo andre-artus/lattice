@@ -64,5 +64,6 @@ test {
         _ = @import("tests_hardening.zig");
         _ = @import("tests_pickers.zig");
         _ = @import("tests_grid_dates.zig");
+        _ = @import("tests_a11y.zig");
     }
 }

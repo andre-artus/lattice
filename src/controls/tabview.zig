@@ -50,6 +50,7 @@ pub const TabView = struct {
         .event = event,
         .accelerator = accelerator,
         .describe = describe,
+        .items = &items_vt,
     };
 
     /// Takes ownership of every page's content.
@@ -92,9 +93,14 @@ pub const TabView = struct {
     /// Shows tab `i` (no on_change).
     pub fn select(self: *TabView, i: usize) void {
         if (i >= self.tabs.items.len) return;
+        const was = self.selected;
         self.selected = i;
         for (self.base.children.items, 0..) |c, j| c.setVisible(j == i);
         self.base.invalidateLayout();
+        if (was != i) if (self.base.ui) |ui| {
+            ui.a11yItemMoved(&self.base);
+            ui.a11yNotify(.{ .children = ui.a11yNode(&self.base, 0) });
+        };
     }
 
     fn userSelect(self: *TabView, i: usize) void {
@@ -249,6 +255,75 @@ pub const TabView = struct {
     }
 
     fn describe(_: *Widget) core.a11y.Info {
-        return .{ .role = .tab };
+        return .{ .role = .tab, .selection = true };
+    }
+
+    // ------------------------------------------------------------ accessibility items
+    // Item k is tab k - 1; the shown page follows the tabs as a child widget.
+
+    const items_vt: core.a11y.Items = .{
+        .navigate = itemNavigate,
+        .exists = itemExists,
+        .describe = itemDescribe,
+        .rect = itemRect,
+        .hit = itemHit,
+        .act = itemAct,
+        .focused = itemFocused,
+        .selection = itemSelection,
+    };
+
+    fn itemNavigate(w: *Widget, item: u64, d: core.a11y.Dir) ?u64 {
+        return core.a11y.flatNavigate(w.as(TabView).count(), item, d);
+    }
+
+    fn itemExists(w: *Widget, item: u64) bool {
+        return item >= 1 and item <= w.as(TabView).count();
+    }
+
+    fn itemDescribe(w: *Widget, item: u64) core.a11y.Info {
+        const self = w.as(TabView);
+        const i: usize = @intCast(item - 1);
+        const cap = self.tabs.items[i].caption;
+        return .{
+            .role = .tab_item,
+            .name = cap.text,
+            .access_key = cap.key,
+            .selectable = true,
+            .selected = i == self.selected,
+            .position = i + 1,
+            .set_size = self.count(),
+        };
+    }
+
+    fn itemRect(w: *Widget, item: u64) ?gfx.Rect {
+        const self = w.as(TabView);
+        const t = self.tabs.items[@intCast(item - 1)];
+        return .{ .x = t.x, .y = w.layout.padding.top, .w = t.w, .h = strip_h };
+    }
+
+    fn itemHit(w: *Widget, p: gfx.Point) ?u64 {
+        return if (w.as(TabView).tabAt(p)) |i| i + 1 else null;
+    }
+
+    fn itemAct(w: *Widget, _: *Ui, item: u64, a: core.a11y.Action) bool {
+        const self = w.as(TabView);
+        switch (a) {
+            .select, .add_to_selection, .focus => self.userSelect(@intCast(item - 1)),
+            .scroll_into_view => {},
+            else => return false,
+        }
+        return true;
+    }
+
+    fn itemFocused(w: *Widget) ?u64 {
+        const self = w.as(TabView);
+        return if (self.count() > 0) self.selected + 1 else null;
+    }
+
+    fn itemSelection(w: *Widget, out: []u64) usize {
+        const self = w.as(TabView);
+        if (self.count() == 0) return 0;
+        if (out.len > 0) out[0] = self.selected + 1;
+        return 1;
     }
 };

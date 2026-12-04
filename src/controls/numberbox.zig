@@ -41,6 +41,7 @@ pub const NumberBox = struct {
         .arrange = arrange,
         .event = event,
         .describe = describe,
+        .act = act,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*NumberBox {
@@ -110,6 +111,7 @@ pub const NumberBox = struct {
         const s = format(&self.buf, self.value, self.decimals);
         self.box.setText(s) catch {};
         self.box.edit.moveTo(s.len, false);
+        self.base.a11yChanged(.value);
     }
 
     fn format(buf: []u8, v: f64, decimals: u8) []const u8 {
@@ -174,8 +176,28 @@ pub const NumberBox = struct {
         }
     }
 
-    fn describe(_: *Widget) core.a11y.Info {
-        return .{ .role = .text_box };
+    fn describe(w: *Widget) core.a11y.Info {
+        const self = w.as(NumberBox);
+        const finite = !std.math.isInf(self.min) and !std.math.isInf(self.max);
+        return .{
+            .role = .spinner,
+            .value = self.box.text(),
+            .range = if (finite) .{ .min = self.min, .max = self.max, .value = self.value, .small_step = self.step, .large_step = self.step * 10 } else null,
+        };
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        const self = w.as(NumberBox);
+        switch (a) {
+            .set_range => |v| self.userSet(v),
+            .set_value => |s| {
+                const v = std.fmt.parseFloat(f64, std.mem.trim(u8, s, &std.ascii.whitespace)) catch return false;
+                self.userSet(v);
+            },
+            else => return false,
+        }
+        self.showValue();
+        return true;
     }
 };
 

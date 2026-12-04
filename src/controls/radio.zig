@@ -38,6 +38,7 @@ pub const RadioButton = struct {
         .event = event,
         .activate = activate,
         .describe = describe,
+        .act = act,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*RadioButton {
@@ -87,7 +88,11 @@ pub const RadioButton = struct {
     /// Checks this button (unchecking the rest of its group) without running on_change.
     pub fn setChecked(self: *RadioButton) void {
         var buf: [64]*RadioButton = undefined;
-        for (self.siblings(&buf)) |r| r.checked = r == self;
+        for (self.siblings(&buf)) |r| {
+            const was = r.checked;
+            r.checked = r == self;
+            if (was != r.checked) r.base.a11yChanged(.selected);
+        }
         syncTabStops(self);
         self.base.invalidate();
     }
@@ -222,7 +227,14 @@ pub const RadioButton = struct {
             .role = .radio_button,
             .name = self.caption.text,
             .access_key = self.caption.key,
-            .toggle = if (self.checked) .on else .off,
+            .selectable = true,
+            .selected = self.checked,
         };
+    }
+
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        if (a != .select and a != .add_to_selection) return false;
+        w.as(RadioButton).select();
+        return true;
     }
 };

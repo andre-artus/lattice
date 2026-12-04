@@ -84,6 +84,7 @@ pub const TextBox = struct {
         .paint = paint,
         .event = event,
         .describe = describe,
+        .act = act,
     };
 
     const pad_x: f32 = 11;
@@ -205,6 +206,7 @@ pub const TextBox = struct {
         self.dirty = true;
         self.goal_x = null;
         self.afterCaretMove();
+        if (!self.password) self.base.a11yChanged(.value);
         if (edited) self.on_change.call(self);
     }
 
@@ -702,6 +704,27 @@ pub const TextBox = struct {
 
     fn describe(w: *Widget) core.a11y.Info {
         const self = w.as(TextBox);
-        return .{ .role = .text_box, .name = self.placeholder, .value = if (self.password) null else self.edit.text() };
+        return .{
+            .role = .text_box,
+            .name = self.placeholder,
+            .value = if (self.password) null else self.edit.text(),
+            .password = self.password,
+            .read_only = self.read_only,
+        };
+    }
+
+    /// Assistive technology sets the text as typing would (undoable, runs on_change).
+    fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {
+        const self = w.as(TextBox);
+        switch (a) {
+            .set_value => |s| {
+                if (self.read_only) return false;
+                self.edit.selectAll();
+                const did = self.edit.paste(s) catch return false;
+                if (did or s.len == 0) self.changed(true);
+            },
+            else => return false,
+        }
+        return true;
     }
 };

@@ -214,6 +214,7 @@ pub const MenuList = struct {
         .paint = paint,
         .event = event,
         .describe = describe,
+        .items = &list_items,
     };
 
     fn create(gpa: std.mem.Allocator, controller: *MenuController, depth: usize) !*MenuList {
@@ -370,6 +371,100 @@ pub const MenuList = struct {
     fn describe(_: *Widget) core.a11y.Info {
         return .{ .role = .menu };
     }
+
+    // ------------------------------------------------------------ accessibility items
+    // Item k is menu item k - 1.
+
+    const list_items: core.a11y.Items = .{
+        .navigate = itemNavigate,
+        .exists = itemExists,
+        .describe = itemDescribe,
+        .rect = itemRectA11y,
+        .hit = itemHit,
+        .act = itemAct,
+        .focused = itemFocused,
+    };
+
+    fn itemNavigate(w: *Widget, item: u64, d: core.a11y.Dir) ?u64 {
+        return core.a11y.flatNavigate(w.as(MenuList).items().len, item, d);
+    }
+
+    fn itemExists(w: *Widget, item: u64) bool {
+        return item >= 1 and item <= w.as(MenuList).items().len;
+    }
+
+    /// The submenu of item `i` is open.
+    fn subOpen(self: *const MenuList, i: usize) bool {
+        const sub = self.items()[i].submenu orelse return false;
+        const ctl = self.controller;
+        return ctl.depth > self.depth + 1 and ctl.levels[self.depth + 1].list.menu == sub;
+    }
+
+    fn itemDescribe(w: *Widget, item: u64) core.a11y.Info {
+        const self = w.as(MenuList);
+        const i: usize = @intCast(item - 1);
+        const it = self.items()[i];
+        if (it.separator) return .{ .role = .separator };
+        var n: usize = 0;
+        var pos: usize = 0;
+        for (self.items(), 0..) |x, j| if (!x.separator) {
+            n += 1;
+            if (j == i) pos = n;
+        };
+        return .{
+            .role = .menu_item,
+            .name = it.caption.text,
+            .access_key = it.caption.key,
+            .invokable = it.submenu == null,
+            .toggle = if (it.checkable) (if (it.checked) .on else .off) else .not_applicable,
+            .expand = if (it.submenu != null) (if (self.subOpen(i)) .expanded else .collapsed) else .not_applicable,
+            .disabled = !it.enabled,
+            .focused = self.hot == i,
+            .position = pos,
+            .set_size = n,
+        };
+    }
+
+    fn itemRectA11y(w: *Widget, item: u64) ?gfx.Rect {
+        return w.as(MenuList).itemRect(@intCast(item - 1));
+    }
+
+    fn itemHit(w: *Widget, p: gfx.Point) ?u64 {
+        return if (w.as(MenuList).itemAt(p)) |i| i + 1 else null;
+    }
+
+    fn itemAct(w: *Widget, _: *Ui, item: u64, a: core.a11y.Action) bool {
+        const self = w.as(MenuList);
+        const i: usize = @intCast(item - 1);
+        const it = self.items()[i];
+        if (!it.enabled or it.separator) return false;
+        const ctl = self.controller;
+        switch (a) {
+            .invoke, .toggle => {
+                if (it.submenu != null) return false;
+                ctl.invoke(self.depth, i, true);
+            },
+            .expand => {
+                if (it.submenu == null) return false;
+                ctl.openSub(self.depth, i, true);
+            },
+            .collapse => {
+                if (it.submenu == null) return false;
+                ctl.hideFrom(self.depth + 1);
+            },
+            .focus => {
+                self.hot = i;
+                w.invalidate();
+            },
+            .scroll_into_view => {},
+            else => return false,
+        }
+        return true;
+    }
+
+    fn itemFocused(w: *Widget) ?u64 {
+        return if (w.as(MenuList).hot) |h| h + 1 else null;
+    }
 };
 
 // ---------------------------------------------------------------- the controller
@@ -446,14 +541,28 @@ pub const MenuController = struct {
         });
         lvl.list.base.invalidate();
         self.depth = d + 1;
+        if (lvl.list.base.ui) |pu| pu.a11yNotify(.{ .menu_opened = pu.a11yNode(&lvl.list.base, 0) });
+        self.announce();
+    }
+
+    /// Tells screen readers which item is highlighted: menus never take keyboard focus, so
+    /// the highlight stands in for it.
+    fn announce(self: *MenuController) void {
+        if (self.depth == 0) return;
+        const l = self.levels[self.depth - 1].list;
+        const h = l.hot orelse return;
+        const ui = l.base.ui orelse return;
+        ui.a11yNotify(.{ .focus = ui.a11yNode(&l.base, h + 1) });
     }
 
     fn hideFrom(self: *MenuController, d: usize) void {
         var i = self.depth;
         while (i > d) {
             i -= 1;
+            const l = self.levels[i].list;
+            if (l.base.ui) |ui| ui.a11yNotify(.{ .menu_closed = ui.a11yNode(&l.base, 0) });
             self.levels[i].popup.hide();
-            self.levels[i].list.hot = null;
+            l.hot = null;
         }
         self.depth = @min(self.depth, d);
     }
@@ -524,6 +633,19 @@ pub const MenuController = struct {
 
     /// Handles a key for the open menus; false leaves it to the host.
     pub fn handleKey(self: *MenuController, k: platform.KeyEvent) bool {
+        const before = self.highlight();
+        const r = self.handleKeyInner(k);
+        const after = self.highlight();
+        if (after.depth != before.depth or after.hot != before.hot) self.announce();
+        return r;
+    }
+
+    fn highlight(self: *const MenuController) struct { depth: usize, hot: ?usize } {
+        if (self.depth == 0) return .{ .depth = 0, .hot = null };
+        return .{ .depth = self.depth, .hot = self.levels[self.depth - 1].list.hot };
+    }
+
+    fn handleKeyInner(self: *MenuController, k: platform.KeyEvent) bool {
         if (self.depth == 0) return false;
         const d = self.depth - 1;
         const l = self.levels[d].list;
@@ -639,6 +761,7 @@ pub const MenuBar = struct {
         .accelerator = accelerator,
         .menu_key = menuKey,
         .describe = describe,
+        .items = &bar_items,
     };
 
     pub fn create(gpa: std.mem.Allocator, opts: Options) !*MenuBar {
@@ -725,6 +848,20 @@ pub const MenuBar = struct {
     }
 
     fn keyDown(self: *MenuBar, k: platform.KeyEvent) void {
+        const before = self.bar_hot;
+        self.keyDownInner(k);
+        if (self.open == null and self.active and self.bar_hot != before) self.announce();
+    }
+
+    /// Tells screen readers which bar item is highlighted (the bar has the keyboard but
+    /// not focus).
+    fn announce(self: *MenuBar) void {
+        const h = self.bar_hot orelse return;
+        const ui = self.base.ui orelse return;
+        ui.a11yNotify(.{ .focus = ui.a11yNode(&self.base, h + 1) });
+    }
+
+    fn keyDownInner(self: *MenuBar, k: platform.KeyEvent) void {
         const n = self.menus.items.len;
         if (n == 0) return self.exit();
         if (k.key == .alt or k.key == .f10) return self.exit();
@@ -868,11 +1005,74 @@ pub const MenuBar = struct {
         self.bar_hot = 0;
         ui.show_access_keys = true;
         w.invalidate();
+        self.announce();
         return true;
     }
 
     fn describe(_: *Widget) core.a11y.Info {
-        return .{ .role = .menu };
+        return .{ .role = .menu_bar };
+    }
+
+    // ------------------------------------------------------------ accessibility items
+    // Item k is top-level menu k - 1.
+
+    const bar_items: core.a11y.Items = .{
+        .navigate = barNavigate,
+        .exists = barExists,
+        .describe = barDescribe,
+        .rect = barRect,
+        .hit = barHit,
+        .act = barAct,
+        .focused = barFocused,
+    };
+
+    fn barNavigate(w: *Widget, item: u64, d: core.a11y.Dir) ?u64 {
+        return core.a11y.flatNavigate(w.as(MenuBar).menus.items.len, item, d);
+    }
+
+    fn barExists(w: *Widget, item: u64) bool {
+        return item >= 1 and item <= w.as(MenuBar).menus.items.len;
+    }
+
+    fn barDescribe(w: *Widget, item: u64) core.a11y.Info {
+        const self = w.as(MenuBar);
+        const i: usize = @intCast(item - 1);
+        const e = self.menus.items[i];
+        return .{
+            .role = .menu_item,
+            .name = e.caption.text,
+            .access_key = e.caption.key,
+            .expand = if (self.open == i) .expanded else .collapsed,
+            .focused = self.active and self.open == null and self.bar_hot == i,
+            .position = i + 1,
+            .set_size = self.menus.items.len,
+        };
+    }
+
+    fn barRect(w: *Widget, item: u64) ?gfx.Rect {
+        return w.as(MenuBar).entryRect(@intCast(item - 1));
+    }
+
+    fn barHit(w: *Widget, p: gfx.Point) ?u64 {
+        return if (w.as(MenuBar).entryAt(p)) |i| i + 1 else null;
+    }
+
+    fn barAct(w: *Widget, _: *Ui, item: u64, a: core.a11y.Action) bool {
+        const self = w.as(MenuBar);
+        const i: usize = @intCast(item - 1);
+        switch (a) {
+            .expand, .invoke => self.openMenu(i, true),
+            .collapse => if (self.open == i) self.exit(),
+            .scroll_into_view => {},
+            else => return false,
+        }
+        return true;
+    }
+
+    fn barFocused(w: *Widget) ?u64 {
+        const self = w.as(MenuBar);
+        if (!self.active or self.open != null) return null;
+        return if (self.bar_hot) |h| h + 1 else null;
     }
 };
 
