@@ -69,6 +69,10 @@ pub const Ui = struct {
     /// Files were dropped on the window (needs `.window = .{ .accept_files = true }`). The
     /// paths are valid only during the call; `hitTest(drop.pos)` says what they landed on.
     on_files_dropped: Callback(platform.FileDrop) = .none,
+    /// The theme switched between light and dark (Windows changed, or `setThemeMode`).
+    /// `ui.theme` is already the new one. For what the app styles itself (a viewer's own
+    /// colours, thumbnails); widgets repaint on their own.
+    on_theme_changed: Callback(*Ui) = .none,
     /// A key or mouse button press that no widget, menu shortcut, access key or Tab
     /// navigation used: the app's own bindings (next/previous with the arrow keys while a
     /// viewer has focus, the mouse's back and forward buttons). `UnhandledInput.within`
@@ -197,7 +201,9 @@ pub const Ui = struct {
             .light => false,
             .dark => true,
         };
+        const changed = dark != self.theme.is_dark;
         self.theme = if (dark) Theme.dark else Theme.light;
+        if (changed) self.on_theme_changed.call(self);
     }
 
     // ------------------------------------------------------------ layout and paint

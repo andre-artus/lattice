@@ -193,6 +193,11 @@ fn onDrop(self: *App, drop: lt.FileDrop) void {
 }
 ```
 
+**Light and dark.** `ui.on_theme_changed` runs when the theme switches between light and
+dark, whether Windows changed or the app called `setThemeMode`; `ui.theme` is already the
+new one. Widgets repaint by themselves. The hook is for colours the app chooses itself,
+such as a viewer's stylesheet or its thumbnails.
+
 `platform.run()` blocks until the last window closes or `platform.quit()` is called.
 To close a window from code, call `ui.window.?.close()`.
 

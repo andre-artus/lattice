@@ -56,6 +56,29 @@ test "dropped files reach on_files_dropped with their position" {
     try expectEqual(20, log.pos_y);
 }
 
+test "on_theme_changed runs when light and dark switch, not when nothing changes" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    const Count = struct {
+        n: usize = 0,
+        dark: bool = false,
+        fn on(self: *@This(), ui: *Ui) void {
+            self.n += 1;
+            self.dark = ui.theme.is_dark;
+        }
+    };
+    var c: Count = .{};
+    f.ui.on_theme_changed = .of(Count, &c, Count.on);
+    f.ui.setThemeMode(.light);
+    try expectEqual(0, c.n);
+    f.ui.setThemeMode(.dark);
+    try expectEqual(1, c.n);
+    try expectEqual(true, c.dark);
+    f.ui.setThemeMode(.light);
+    try expectEqual(2, c.n);
+}
+
 test "keys and buttons no widget used reach on_unhandled_input" {
     var f: Fixture = .{};
     try f.init();
