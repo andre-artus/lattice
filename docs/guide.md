@@ -599,9 +599,25 @@ parses and builds the file on a worker thread: the current picture stays until t
 one is ready, a newer `load` supersedes one still running, and `on_load` reports the
 outcome (`pictureSize()`, or `failure` with the reason). `view.setBytes(markup)` shows
 markup at once. It fits the picture (`fit`, default `.contain`); the wheel zooms
-around the pointer, dragging pans, and a double click, Home or 0 fits again (+ and -
-zoom too). It follows the app's light or dark theme. Several views can share one
-`qwire.Context` (`.context`).
+around the pointer, dragging pans, and a double click fits again.
+
+The view binds no keys of its own: which key fits or zooms is the app's choice. Give them
+in `.keys` (active while the view has focus), or call `resetView()`, `zoomIn()` and
+`zoomOut()` from menu commands:
+
+```zig
+.keys = .{
+    .fit = lt.Shortcut.parse("Ctrl+0"),
+    .zoom_in = lt.Shortcut.parse("Ctrl+Plus"),  // the main keyboard's + key or the keypad's
+    .zoom_out = lt.Shortcut.parse("Ctrl+Minus"),
+},
+```
+
+It follows the app's light or dark theme. `view.setTheme(theme)` builds with a host theme
+instead, such as a folder stylesheet's variables and text colour from
+`qwire.HostStyle`; the view keeps its own copy, and null goes back to following the app.
+`view.setBackground(color)` paints a colour behind the picture. Several views can share
+one `qwire.Context` (`.context`).
 
 [`examples/svg_gallery.zig`](../examples/svg_gallery.zig) puts both together: a folder's
 thumbnails on the left, the selected file on the right.

@@ -149,7 +149,10 @@ const Source = struct {
 
 Shows one SVG as vectors through the native hook: `Drawing.draw` runs in `paint`. It has
 fit modes, zoom (wheel, around the pointer) and pan (drag), and rebuilds without re-parsing
-when the theme changes.
+when the theme changes. Its keyboard commands (fit, zoom in, zoom out) have no keys
+unless the app binds them in `Options.keys`: a control doesn't decide what a key means in
+an app. `setTheme` replaces the UI's theme with a host one (copied), and `setBackground`
+paints behind the picture.
 
 As built: `load` reads, parses and builds on a worker thread (one per load, joined when
 its result is applied). A newer load sets the older one's cancel flag, so its build stops

@@ -1,7 +1,7 @@
 //! A folder of SVG files as a gallery: thumbnails on the left, rendered on worker threads by
 //! lattice_svg's ThumbnailLoader (costly ones arrive as a quick draft first), and the
 //! selected file on the right as vectors in an SvgView (wheel to zoom, drag to pan, double
-//! click to fit).
+//! click to fit; Ctrl+Plus, Ctrl+Minus and Ctrl+0 from the keyboard).
 //!
 //!     zig build run-svg_gallery -- D:\pictures\icons
 //!
@@ -165,7 +165,12 @@ pub fn main(init: std.process.Init) !void {
         .min_tile = 120,
         .on_select = .of(App, &app, App.onSelect),
     });
-    app.view = try lsvg.SvgView.create(gpa, .{ .placeholder = "Select a picture", .on_load = .of(App, &app, App.onLoad), .layout = .{ .padding = .all(16) } });
+    app.view = try lsvg.SvgView.create(gpa, .{
+        .placeholder = "Select a picture",
+        .on_load = .of(App, &app, App.onLoad),
+        .keys = .{ .fit = lt.Shortcut.parse("Ctrl+0"), .zoom_in = lt.Shortcut.parse("Ctrl+Plus"), .zoom_out = lt.Shortcut.parse("Ctrl+Minus") },
+        .layout = .{ .padding = .all(16) },
+    });
     const split = try lt.Splitter.create(gpa, .{ .first = app.tiles.widget(), .second = app.view.widget(), .ratio = 0.5, .layout = .{ .row = 1 } });
     const root = try lt.Grid.create(gpa, .{ .rows = &.{ .auto, .fill }, .children = &.{ bar.widget(), split.widget() } });
     app.ui.setRoot(root.widget());

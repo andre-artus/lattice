@@ -297,6 +297,45 @@ test "svg view fits the picture and zooms around a point" {
     try expect(view.drawing == null and view.failure != null);
 }
 
+test "svg view: keys only as the app binds them, zoomIn and zoomOut" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    const view = try SvgView.create(gpa, .{ .keys = .{ .fit = lt.Shortcut.parse("Ctrl+0"), .zoom_in = lt.Shortcut.parse("Ctrl+Plus") } });
+    defer view.base.destroy();
+    try view.setBytes(plain);
+    view.base.bounds = .{ .x = 0, .y = 0, .w = 400, .h = 400 };
+    view.zoomIn();
+    try expectEqual(SvgView.zoom_step, view.zoom);
+    view.zoomOut();
+    try expectEqual(@as(f32, 1), view.zoom);
+    // Home means nothing to the view now; Ctrl+0 is the app's binding for fit.
+    view.zoom = 3;
+    try expect(!SvgView.bound(view.keys.fit, .{ .key = .home, .mods = .{} }));
+    try expect(SvgView.bound(view.keys.fit, .{ .key = .digit_0, .mods = .{ .ctrl = true } }));
+    try expect(SvgView.bound(view.keys.zoom_in, .{ .key = .numpad_add, .mods = .{ .ctrl = true } }));
+    try expect(!SvgView.bound(view.keys.zoom_out, .{ .key = .minus, .mods = .{ .ctrl = true } }));
+}
+
+test "svg view: a host theme is copied, rebuilds, and can be dropped again" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    const view = try SvgView.create(gpa, .{});
+    defer view.base.destroy();
+    try view.setBytes("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='var(--accent, red)'/></svg>");
+    const first = view.drawing.?.commands.items.len;
+    {
+        var name = "--accent".*;
+        var value = "#00ff00".*;
+        const vars = [_]qsvg.Theme.Variable{.{ .name = &name, .value = &value }};
+        try view.setTheme(.{ .color_scheme = .dark, .variables = &vars });
+        @memset(&value, 'x'); // the view kept its own copy
+    }
+    try expectEqualStrings("#00ff00", view.host.?.theme.variables[0].value);
+    try expect(view.built_gen == view.host_gen);
+    try expect(view.drawing.?.commands.items.len == first);
+    view.setBackground(lt.Color.hex(0x112233));
+    try view.setTheme(null);
+    try expect(view.host == null);
+}
+
 const Loads = struct {
     n: usize = 0,
     fn on(self: *Loads, _: *SvgView) void {

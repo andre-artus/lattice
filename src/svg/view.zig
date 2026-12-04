@@ -1,9 +1,12 @@
 //! One SVG drawn as vectors: sharp at any zoom and DPI. It fits the picture into the view
 //! (contain by default); the wheel zooms around the pointer, dragging pans, and a double
-//! click, Home or 0 goes back to the fit. + and - zoom from the keyboard.
+//! click goes back to the fit. The view binds no keys itself: the app chooses them in
+//! `Options.keys` (or calls `resetView`, `zoomIn` and `zoomOut` from its own commands).
 //!
 //! The drawing is played through Direct2D with `Canvas.native`, and built again for the
-//! light or dark theme when the app's theme changes (without parsing again).
+//! light or dark theme when the app's theme changes (without parsing again). `setTheme`
+//! gives it a host theme instead (a folder stylesheet's variables and text colour, say),
+//! and `setBackground` a colour to paint behind it.
 //!
 //! `load` reads, parses and builds the file on a worker thread; the current picture stays
 //! until the new one is ready (or "Loading…" shows if there is none), and a newer `load`
@@ -21,8 +24,15 @@ pub const SvgView = struct {
     owns_ctx: bool,
     doc: ?qsvg.Document = null,
     drawing: ?qsvg.Drawing = null,
-    /// The theme `drawing` was built for.
+    /// The theme `drawing` was built for: the UI's dark mode, or `host_gen`.
     built_dark: bool = false,
+    built_gen: u32 = 0,
+    /// A theme from `setTheme` (owned copy), used instead of following the UI.
+    host: ?OwnedTheme = null,
+    /// Bumped by every `setTheme`.
+    host_gen: u32 = 0,
+    background: ?lt.Color = null,
+    keys: Keys,
     fit: qsvg.Fit,
     /// 1 is the fitted size.
     zoom: f32 = 1,
@@ -53,8 +63,21 @@ pub const SvgView = struct {
         /// For posting load results to the UI thread; null uses the Ui's once the view
         /// is in a window.
         platform: ?*lt.Platform = null,
+        /// Keys for the view's commands, active while it has focus. None by default: the app
+        /// decides (for example Ctrl+0, Ctrl+Plus and Ctrl+Minus).
+        keys: Keys = .{},
         layout: lt.Layout = .{},
     };
+
+    pub const Keys = struct {
+        /// Back to the fitted picture (`resetView`).
+        fit: ?lt.Shortcut = null,
+        zoom_in: ?lt.Shortcut = null,
+        zoom_out: ?lt.Shortcut = null,
+    };
+
+    /// The zoom step of `zoomIn` and `zoomOut`.
+    pub const zoom_step: f32 = 1.25;
 
     pub const min_zoom: f32 = 0.05;
     pub const max_zoom: f32 = 64;
@@ -87,6 +110,7 @@ pub const SvgView = struct {
             .on_zoom = opts.on_zoom,
             .on_load = opts.on_load,
             .platform = opts.platform,
+            .keys = opts.keys,
         };
         self.base.flags.focusable = true;
         return self;
@@ -109,7 +133,10 @@ pub const SvgView = struct {
         errdefer gpa.free(owned);
         try self.loads.ensureUnusedCapacity(gpa, 1);
         const dark = self.isDark();
-        job.* = .{ .gpa = gpa, .platform = platform, .view = self, .io = io, .ctx = self.ctx, .path = owned, .theme = self.themeFor(dark), .dark = dark };
+        // The worker gets its own copy: setTheme may free ours while it builds.
+        var theme = try OwnedTheme.init(gpa, self.currentTheme(dark));
+        errdefer theme.deinit();
+        job.* = .{ .gpa = gpa, .platform = platform, .view = self, .io = io, .ctx = self.ctx, .path = owned, .theme = theme, .dark = dark, .gen = self.host_gen };
         job.thread = try std.Thread.spawn(.{}, Load.run, .{job});
         self.loads.appendAssumeCapacity(job);
         self.current = job;
@@ -162,8 +189,9 @@ pub const SvgView = struct {
             job.doc = null;
             job.drawing = null;
             self.built_dark = job.dark;
+            self.built_gen = job.gen;
             // The theme changed while it was loading.
-            if (self.built_dark != self.isDark()) self.rebuild() catch {};
+            if (self.stale()) self.rebuild() catch {};
             self.resetView();
         }
         job.destroy();
@@ -210,6 +238,33 @@ pub const SvgView = struct {
         self.on_zoom.call(self);
     }
 
+    /// Zooms in one step around the view's centre.
+    pub fn zoomIn(self: *SvgView) void {
+        self.zoomBy(zoom_step, self.center());
+    }
+
+    /// Zooms out one step around the view's centre.
+    pub fn zoomOut(self: *SvgView) void {
+        self.zoomBy(1 / zoom_step, self.center());
+    }
+
+    /// Builds the picture with `theme` (copied, variables too) instead of the UI's light or
+    /// dark theme; null goes back to following the UI. Rebuilds without parsing again.
+    pub fn setTheme(self: *SvgView, theme: ?qsvg.Theme) !void {
+        const next: ?OwnedTheme = if (theme) |t| try OwnedTheme.init(self.base.gpa, t) else null;
+        if (self.host) |*h| h.deinit();
+        self.host = next;
+        self.host_gen +%= 1;
+        if (self.doc != null) try self.rebuild();
+    }
+
+    /// A colour painted behind the picture over the whole view (null: none, the parent's
+    /// background shows).
+    pub fn setBackground(self: *SvgView, color: ?lt.Color) void {
+        self.background = color;
+        self.base.invalidate();
+    }
+
     /// The picture's size in CSS px, if one is loaded.
     pub fn pictureSize(self: *const SvgView) ?[2]f32 {
         const d = self.doc orelse return null;
@@ -237,6 +292,18 @@ pub const SvgView = struct {
         return if (self.base.ui) |ui| ui.theme.is_dark else false;
     }
 
+    /// The theme to build with now.
+    fn currentTheme(self: *const SvgView, dark: bool) qsvg.Theme {
+        if (self.host) |h| return h.theme;
+        return self.themeFor(dark);
+    }
+
+    /// The drawing was built for another theme than the current one.
+    fn stale(self: *const SvgView) bool {
+        if (self.host != null) return self.built_gen != self.host_gen;
+        return self.built_dark != self.isDark() or self.built_gen != self.host_gen;
+    }
+
     fn themeFor(self: *const SvgView, dark: bool) qsvg.Theme {
         const text = if (self.base.ui) |ui| ui.theme.text else lt.Color.hex(0x000000);
         return .{
@@ -248,10 +315,11 @@ pub const SvgView = struct {
     fn rebuild(self: *SvgView) !void {
         const doc = &(self.doc orelse return);
         const dark = self.isDark();
-        const d = try doc.build(self.base.gpa, self.ctx, .{ .theme = self.themeFor(dark), .viewport = doc.intrinsicSize() });
+        const d = try doc.build(self.base.gpa, self.ctx, .{ .theme = self.currentTheme(dark), .viewport = doc.intrinsicSize() });
         if (self.drawing) |*old| old.deinit();
         self.drawing = d;
         self.built_dark = dark;
+        self.built_gen = self.host_gen;
         self.base.invalidate();
     }
 
@@ -285,6 +353,7 @@ pub const SvgView = struct {
         }
         self.loads.deinit(gpa);
         if (platform) |p| p.runPostedTasks();
+        if (self.host) |*h| h.deinit();
         if (self.owns_ctx) {
             self.ctx.deinit();
             gpa.destroy(self.ctx);
@@ -301,13 +370,14 @@ pub const SvgView = struct {
     fn arrange(w: *Widget, _: *lt.Ui, _: lt.Rect) void {
         const self = w.as(SvgView);
         // The theme changed (that lays the window out again): build for the new one.
-        if (self.doc != null and self.built_dark != self.isDark()) self.rebuild() catch {};
+        if (self.doc != null and self.stale()) self.rebuild() catch {};
     }
 
     fn paint(w: *Widget, ctx: *lt.core.PaintContext) void {
         const self = w.as(SvgView);
         const c = ctx.canvas;
         const r = w.contentRect();
+        if (self.background) |bg| c.fillRect(w.localBounds(), bg);
         if (self.drawing) |*d| {
             const n = c.native() orelse return;
             c.pushClip(r);
@@ -355,29 +425,55 @@ pub const SvgView = struct {
                 ctx.handle();
             },
             .capture_lost => self.drag_from = null,
-            .key_down => |k| if (k.key == .home and !k.mods.ctrl and !k.mods.alt) {
-                self.resetView();
-                ctx.handle();
-            },
-            // Typed characters, so + and - work on every keyboard layout and the keypad.
-            .text => |cp| {
-                const c = self.center();
-                switch (cp) {
-                    '+', '=' => self.zoomBy(1.25, c),
-                    '-' => self.zoomBy(0.8, c),
-                    '0' => self.resetView(),
-                    else => return,
-                }
+            .key_down => |k| {
+                if (bound(self.keys.fit, k)) {
+                    self.resetView();
+                } else if (bound(self.keys.zoom_in, k)) {
+                    self.zoomIn();
+                } else if (bound(self.keys.zoom_out, k)) {
+                    self.zoomOut();
+                } else return;
                 ctx.handle();
             },
             else => {},
         }
     }
 
+    pub fn bound(s: ?lt.Shortcut, k: lt.platform.KeyEvent) bool {
+        return if (s) |x| x.matches(k) else false;
+    }
+
     fn describe(w: *Widget) lt.core.a11y.Info {
         const self = w.as(SvgView);
         const name = if (self.doc) |*d| d.title() orelse "" else "";
         return .{ .role = .image, .name = name };
+    }
+};
+
+/// A theme with its variables copied into an arena of its own.
+const OwnedTheme = struct {
+    arena: *std.heap.ArenaAllocator,
+    theme: qsvg.Theme,
+
+    fn init(gpa: std.mem.Allocator, t: qsvg.Theme) !OwnedTheme {
+        const arena = try gpa.create(std.heap.ArenaAllocator);
+        arena.* = .init(gpa);
+        errdefer {
+            arena.deinit();
+            gpa.destroy(arena);
+        }
+        const a = arena.allocator();
+        const vars = try a.alloc(qsvg.Theme.Variable, t.variables.len);
+        for (t.variables, vars) |src, *dst| dst.* = .{ .name = try a.dupe(u8, src.name), .value = try a.dupe(u8, src.value) };
+        var copy = t;
+        copy.variables = vars;
+        return .{ .arena = arena, .theme = copy };
+    }
+
+    fn deinit(self: *OwnedTheme) void {
+        const gpa = self.arena.child_allocator;
+        self.arena.deinit();
+        gpa.destroy(self.arena);
     }
 };
 
@@ -390,8 +486,10 @@ const Load = struct {
     io: std.Io,
     ctx: *qsvg.Context,
     path: []u8,
-    theme: qsvg.Theme,
+    theme: OwnedTheme,
     dark: bool,
+    /// The view's `host_gen` when it started.
+    gen: u32,
     cancel: std.atomic.Value(bool) = .init(false),
     thread: std.Thread = undefined,
     /// The view joined the thread already (when it was destroyed).
@@ -419,7 +517,7 @@ const Load = struct {
         var doc = try qsvg.Document.parse(job.gpa, bytes, .{});
         errdefer doc.deinit();
         if (job.cancel.load(.acquire)) return error.Canceled;
-        job.drawing = try doc.build(job.gpa, job.ctx, .{ .theme = job.theme, .viewport = doc.intrinsicSize(), .cancel = &job.cancel });
+        job.drawing = try doc.build(job.gpa, job.ctx, .{ .theme = job.theme.theme, .viewport = doc.intrinsicSize(), .cancel = &job.cancel });
         job.doc = doc;
     }
 
@@ -433,6 +531,7 @@ const Load = struct {
     fn destroy(job: *Load) void {
         if (job.drawing) |*d| d.deinit();
         if (job.doc) |*d| d.deinit();
+        job.theme.deinit();
         job.gpa.free(job.path);
         job.gpa.destroy(job);
     }

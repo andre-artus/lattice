@@ -80,6 +80,7 @@ pub const MessageResult = platform.MessageResult;
 pub const FileDialogOptions = platform.FileDialogOptions;
 pub const FileFilter = platform.FileFilter;
 pub const FileDrop = platform.FileDrop;
+pub const Shortcut = controls.Shortcut;
 pub const DirWatch = platform.DirWatch;
 pub const DirWatchOptions = platform.DirWatchOptions;
 pub const Popup = core.Popup;
