@@ -12,6 +12,7 @@ const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
 const platform = @import("../platform/root.zig");
 const ScrollBar = @import("scrollbar.zig").ScrollBar;
+const icon_mod = @import("icon.zig");
 const Widget = core.Widget;
 const Ui = core.Ui;
 
@@ -24,6 +25,16 @@ pub const TreeNode = struct {
     lazy: bool = false,
     /// For the application (an id, an index).
     tag: usize = 0,
+    /// A glyph before the text (see `icons`), e.g. `icons.folder`.
+    icon: ?icon_mod.Icon = null,
+    /// The glyph while expanded (null: `icon`), e.g. `icons.folder_open`.
+    icon_open: ?icon_mod.Icon = null,
+
+    /// The glyph to draw now.
+    pub fn currentIcon(self: *const TreeNode) ?icon_mod.Icon {
+        if (self.expanded) if (self.icon_open) |i| return i;
+        return self.icon;
+    }
 
     pub fn hasChildren(self: *const TreeNode) bool {
         return self.children.items.len > 0 or self.lazy;
@@ -65,6 +76,7 @@ pub const TreeView = struct {
 
     const indent: f32 = 20;
     const chevron_w: f32 = 20;
+    const icon_w: f32 = 18;
     const pad_y: f32 = 4;
     const inset_x: f32 = 4;
 
@@ -357,7 +369,17 @@ pub const TreeView = struct {
             const cx = self.chevronX(node);
             const fg = if (enabled) t.text else t.text_disabled;
             if (node.hasChildren()) drawChevron(c, .{ .x = cx + chevron_w / 2, .y = y + rh / 2 }, node.expanded, if (enabled) t.text_muted else t.text_disabled);
-            const tx = cx + chevron_w + 4;
+            var tx = cx + chevron_w + 4;
+            if (node.currentIcon()) |ic| {
+                var buf: [4]u8 = undefined;
+                var gl = gfx.TextLayout.init(ctx.ui.textSystem(), icon_mod.encode(ic, &buf), icon_mod.style(t, t.icon.size), .{}) catch null;
+                if (gl) |*g| {
+                    defer g.deinit();
+                    const gs = g.size();
+                    c.drawText(g, .{ .x = tx + (icon_w - gs.w) / 2, .y = y + (rh - gs.h) / 2 }, if (enabled) t.text_muted else t.text_disabled);
+                }
+                tx += icon_w + 4;
+            }
             var layout = gfx.TextLayout.init(ctx.ui.textSystem(), node.text, t.body, .{ .max_width = @max(0, row.right() - tx - 8), .ellipsis = true }) catch continue;
             defer layout.deinit();
             const s = layout.size();

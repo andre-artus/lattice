@@ -436,3 +436,45 @@ test "combo box: editable, typed text matches items" {
     f.click(200 - 14, 16);
     try expect(!combo.isOpen());
 }
+
+test "icons: a text box's icon and clear button, an icon-only button, tree node icons" {
+    var f: Fixture = .{};
+    try f.init(400, 200);
+    defer f.deinit();
+    var log: Log = .{};
+    const tb = try TextBox.create(gpa, .{ .text = "logo", .icon = controls.icons.filter, .clearable = true, .on_change = .of(Log, &log, Log.onChange) });
+    f.ui.setRoot(tb.widget()); // fills the window
+    var buf: [4]u8 = undefined;
+    try expect(f.paintHas(controls.icon.encode(controls.icons.filter, &buf)));
+    try expect(f.paintHas(controls.icon.encode(controls.icons.clear, &buf)));
+    // The text starts after the icon: x = 11 + 24.
+    f.click(35 + 7 * 2 + 1, 100);
+    try expectEqual(2, tb.edit.caret);
+    // The clear button sits at the right end; it empties the field, undoably.
+    f.click(380, 100);
+    try expectEqualStrings("", tb.text());
+    try expectEqual(1, log.changes);
+    try expect(!f.paintHas(controls.icon.encode(controls.icons.clear, &buf)));
+    tb.undo();
+    try expectEqualStrings("logo", tb.text());
+    tb.clear();
+    try expectEqualStrings("", tb.text());
+
+    const b = try Button.create(gpa, .{ .icon = controls.icons.up });
+    try b.widget().setTooltip("Up one level");
+    f.ui.setRoot(b.widget());
+    const size = b.widget().measure(f.ui, .{ .w = 400, .h = 200 });
+    try expectEqual(f.ui.theme.control_height, size.w);
+    try expectEqualStrings("Up one level", b.widget().vtable.describe(b.widget()).name);
+
+    const tree = try controls.TreeView.create(gpa, .{});
+    f.ui.setRoot(tree.widget());
+    const n = try tree.add(null, "images");
+    n.icon = controls.icons.folder;
+    n.icon_open = controls.icons.folder_open;
+    _ = try tree.add(n, "sub");
+    try expectEqual(@as(?controls.Icon, controls.icons.folder), n.currentIcon());
+    n.expanded = true;
+    try expectEqual(@as(?controls.Icon, controls.icons.folder_open), n.currentIcon());
+    try expect(f.paintHas(controls.icon.encode(controls.icons.folder_open, &buf)));
+}

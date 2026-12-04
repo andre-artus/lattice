@@ -4,6 +4,8 @@ const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
 const Press = @import("press.zig").Press;
+const icon_mod = @import("icon.zig");
+const Icon = icon_mod.Icon;
 const Widget = core.Widget;
 const Ui = core.Ui;
 
@@ -15,6 +17,8 @@ pub const Button = struct {
     on_click: core.Callback(*Button),
     press: Press = .{},
     cache: core.TextCache = .{},
+    icon: ?Icon,
+    glyph: icon_mod.Glyph = .{},
 
     pub const Variant = enum {
         standard,
@@ -27,6 +31,10 @@ pub const Button = struct {
     pub const Options = struct {
         /// "&" marks the access key.
         text: []const u8 = "",
+        /// A glyph before the text (see `icons`); with no text, a square icon button. Give
+        /// an icon-only button a tooltip (`widget().setTooltip`), which is also its
+        /// accessible name.
+        icon: ?Icon = null,
         /// Look: `standard`, `accent` (the primary action) or `subtle` (tool bars).
         variant: Variant = .standard,
         /// Runs on a click, Space or Enter while focused, or the access key.
@@ -56,6 +64,7 @@ pub const Button = struct {
             .caption = try .parse(gpa, opts.text),
             .variant = opts.variant,
             .on_click = opts.on_click,
+            .icon = opts.icon,
         };
         self.base.flags.focusable = true;
         self.base.flags.enabled = opts.enabled;
@@ -81,11 +90,21 @@ pub const Button = struct {
         self.base.invalidateLayout();
     }
 
+    /// Replaces the icon (null: none).
+    pub fn setIcon(self: *Button, icon: ?Icon) void {
+        if (std.meta.eql(icon, self.icon)) return;
+        self.icon = icon;
+        self.glyph.drop();
+        self.base.invalidateLayout();
+    }
+
     /// Runs on_click as if the user clicked.
     pub fn click(self: *Button) void {
         if (!self.base.isEnabled()) return;
         self.on_click.call(self);
     }
+
+    const icon_gap: f32 = 8;
 
     fn style(theme: *const core.Theme) gfx.TextStyle {
         return theme.body;
@@ -94,6 +113,7 @@ pub const Button = struct {
     fn destroy(w: *Widget) void {
         const self = w.as(Button);
         self.cache.drop();
+        self.glyph.drop();
         self.caption.deinit(w.gpa);
         w.gpa.destroy(self);
     }
@@ -101,9 +121,11 @@ pub const Button = struct {
     fn measure(w: *Widget, ui: *Ui, _: gfx.Size) gfx.Size {
         const self = w.as(Button);
         const t = ui.theme;
+        if (self.caption.text.len == 0 and self.icon != null) return .{ .w = t.control_height, .h = t.control_height };
         const ts = if (self.cache.get(ui, self.caption.text, style(&t), .{})) |l| l.size() else gfx.Size{};
+        const lead: f32 = if (self.icon != null) t.icon.size + icon_gap else 0;
         return .{
-            .w = @max(ts.w + 2 * t.control_padding_x, 72),
+            .w = @max(ts.w + lead + 2 * t.control_padding_x, if (self.icon != null) t.control_height else 72),
             .h = @max(ts.h + 10, t.control_height),
         };
     }
@@ -136,15 +158,18 @@ pub const Button = struct {
             },
         }
 
-        if (self.cache.get(ctx.ui, self.caption.text, style(t), .{})) |layout| {
-            const s = layout.size();
-            const content = w.contentRect();
-            const origin: gfx.Point = .{
-                .x = content.x + (content.w - s.w) / 2,
-                .y = content.y + (content.h - s.h) / 2,
-            };
-            ctx.accessText(layout, origin, fg, &self.caption);
+        const content = w.contentRect();
+        const layout = if (self.caption.text.len > 0) self.cache.get(ctx.ui, self.caption.text, style(t), .{}) else null;
+        const ts = if (layout) |l| l.size() else gfx.Size{};
+        var x = content.x + (content.w - ts.w) / 2;
+        if (self.icon) |ic| {
+            const isz = t.icon.size;
+            const total = if (layout != null) isz + icon_gap + ts.w else isz;
+            const ix = content.x + (content.w - total) / 2;
+            self.glyph.draw(ctx.ui, c, ic, isz, .{ .x = ix, .y = content.y, .w = isz, .h = content.h }, fg);
+            x = ix + isz + icon_gap;
         }
+        if (layout) |l| ctx.accessText(l, .{ .x = x, .y = content.y + (content.h - ts.h) / 2 }, fg, &self.caption);
         ctx.focusRing(w, r, t.radius);
     }
 
@@ -160,7 +185,8 @@ pub const Button = struct {
 
     fn describe(w: *Widget) core.a11y.Info {
         const self = w.as(Button);
-        return .{ .role = .button, .name = self.caption.text, .access_key = self.caption.key, .invokable = true };
+        const name = if (self.caption.text.len == 0) self.base.tooltip orelse "" else self.caption.text;
+        return .{ .role = .button, .name = name, .access_key = self.caption.key, .invokable = true };
     }
 
     fn act(w: *Widget, _: *Ui, a: core.a11y.Action) bool {

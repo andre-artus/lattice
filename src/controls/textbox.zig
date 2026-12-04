@@ -12,6 +12,7 @@ const core = @import("../core/root.zig");
 const TextEdit = @import("text_edit.zig").TextEdit;
 const text_edit = @import("text_edit.zig");
 const ScrollBar = @import("scrollbar.zig").ScrollBar;
+const icon_mod = @import("icon.zig");
 const Widget = core.Widget;
 const Ui = core.Ui;
 
@@ -32,6 +33,13 @@ pub const TextBox = struct {
     vbar: ?*ScrollBar = null,
     /// Room kept free on the right for a button drawn over the field (combo boxes).
     trailing: f32 = 0,
+    /// A glyph drawn before the text (a search or filter field).
+    icon: ?icon_mod.Icon = null,
+    /// A clear button (×) shows at the end while there is text.
+    clearable: bool = false,
+    clear_hot: bool = false,
+    glyph: icon_mod.Glyph = .{},
+    clear_glyph: icon_mod.Glyph = .{},
 
     /// The text with the IME composition spliced in at the caret: what gets drawn.
     display: std.ArrayList(u8) = .empty,
@@ -81,6 +89,11 @@ pub const TextBox = struct {
         password: bool = false,
         /// Disabled fields are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
+        /// Single-line only: a glyph before the text (see `icons`), e.g. `icons.filter`.
+        icon: ?icon_mod.Icon = null,
+        /// Single-line only: a clear button (×) at the end while there is text. Clicking it
+        /// empties the field as `clear` does.
+        clearable: bool = false,
         layout: core.Layout = .{},
     };
 
@@ -114,6 +127,8 @@ pub const TextBox = struct {
             .on_submit = opts.on_submit,
             .on_blur = opts.on_blur,
             .password = opts.password and !opts.multiline,
+            .icon = if (opts.multiline) null else opts.icon,
+            .clearable = opts.clearable and !opts.multiline,
         };
         errdefer gpa.free(self.placeholder);
         errdefer self.edit.deinit();
@@ -150,6 +165,12 @@ pub const TextBox = struct {
         self.edit.moveTo(0, false);
         self.scroll = .{};
         self.changed(false);
+    }
+
+    /// Empties the field as the user would: undoable, and runs on_change if there was text.
+    pub fn clear(self: *TextBox) void {
+        if (self.read_only or self.edit.text().len == 0) return;
+        if (self.edit.replace(0, self.edit.text().len, "", .other) catch false) self.changed(true);
     }
 
     /// Replaces the placeholder text (copied).
@@ -314,7 +335,19 @@ pub const TextBox = struct {
     fn textArea(self: *const TextBox, ui: *const Ui) gfx.Rect {
         const b = self.base.localBounds();
         const bar: f32 = if (self.multiline) ui.theme.scrollbar_size - 4 else 0;
-        return .{ .x = pad_x, .y = pad_y, .w = @max(0, b.w - 2 * pad_x - bar - self.trailing), .h = @max(0, b.h - 2 * pad_y) };
+        const lead: f32 = if (self.icon != null) icon_w else 0;
+        const clear_room: f32 = if (self.clearable) clear_w else 0;
+        return .{ .x = pad_x + lead, .y = pad_y, .w = @max(0, b.w - 2 * pad_x - lead - bar - self.trailing - clear_room), .h = @max(0, b.h - 2 * pad_y) };
+    }
+
+    const icon_w: f32 = 24;
+    const clear_w: f32 = 28;
+
+    /// The clear button, when it shows (local coordinates).
+    fn clearRect(self: *const TextBox) ?gfx.Rect {
+        if (!self.clearable or self.read_only or !self.base.isEnabled() or self.edit.text().len == 0) return null;
+        const b = self.base.localBounds();
+        return .{ .x = b.w - self.trailing - clear_w - 4, .y = 4, .w = clear_w, .h = @max(0, b.h - 8) };
     }
 
     fn layoutFor(self: *TextBox, ui: *Ui) ?*gfx.TextLayout {
@@ -395,6 +428,8 @@ pub const TextBox = struct {
         const gpa = w.gpa;
         self.cache.drop();
         self.hint_cache.drop();
+        self.glyph.drop();
+        self.clear_glyph.drop();
         self.display.deinit(gpa);
         self.comp.deinit(gpa);
         self.edit.deinit();
@@ -439,6 +474,14 @@ pub const TextBox = struct {
         const thick: f32 = if (w.flags.focused and enabled) 2 else 1;
         const edge = if (w.flags.focused and enabled) t.accent else if (enabled) t.control_border_strong else t.control_border;
         c.fillRect(.{ .x = t.radius / 2, .y = b.h - thick, .w = b.w - t.radius, .h = thick }, edge);
+
+        if (self.icon) |ic| {
+            self.glyph.draw(ui, c, ic, t.icon.size, .{ .x = pad_x - 4, .y = 0, .w = icon_w, .h = b.h }, if (enabled) t.text_muted else t.text_disabled);
+        }
+        if (self.clearRect()) |cr| {
+            if (self.clear_hot) c.fillRoundRect(cr, t.radius, t.subtle_hover);
+            self.clear_glyph.draw(ui, c, icon_mod.icons.clear, t.icon.size - 4, cr, t.text_muted);
+        }
 
         const a = self.textArea(ui);
         c.pushClip(.{ .x = a.x - 2, .y = 1, .w = a.w + 4, .h = b.h - 2 });
@@ -500,9 +543,19 @@ pub const TextBox = struct {
         const ui = ctx.ui;
         if (!ctx.isTargetOrBubble()) return;
         switch (e) {
-            .pointer_enter, .pointer_leave => w.invalidate(),
+            .pointer_enter => w.invalidate(),
+            .pointer_leave => {
+                self.clear_hot = false;
+                w.invalidate();
+            },
             .pointer_down => |b| {
                 if (b.button != .left or ctx.target != w) return;
+                if (self.clearRect()) |cr| if (cr.contains(b.pos)) {
+                    ctx.handle();
+                    self.clear();
+                    self.clear_hot = false;
+                    return;
+                };
                 if (self.composing) if (ui.window) |win| win.finishIme();
                 const i = self.hitIndex(ui, b.pos);
                 if (b.clicks >= 2 and self.password) {
@@ -520,7 +573,14 @@ pub const TextBox = struct {
                 ctx.handle();
                 self.moved();
             },
-            .pointer_move => |m| if (self.drag != .none and m.buttons.left) {
+            .pointer_move => |m| if (self.drag == .none) {
+                const hot = if (self.clearRect()) |cr| cr.contains(m.pos) else false;
+                if (hot != self.clear_hot) {
+                    self.clear_hot = hot;
+                    w.cursor = if (hot) .arrow else .ibeam;
+                    w.invalidate();
+                }
+            } else if (m.buttons.left) {
                 const i = self.hitIndex(ui, m.pos);
                 switch (self.drag) {
                     .chars => self.edit.moveTo(i, true),

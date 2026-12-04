@@ -656,6 +656,21 @@ The other pieces:
   `cm.attach(widget)`. A right click or the Menu key opens it. The app owns it and calls
   `cm.destroy()` after the widgets that use it.
 - **Tooltips:** `w.setTooltip("Saves the file (Ctrl+S)")`.
+- **Icons:** glyphs from the system icon font (Segoe MDL2 Assets, on Windows 10 and
+  11), named by code point; `lt.icons` names common ones.
+  - `Button.Options.icon` draws a glyph before the text. With no text, it makes a square
+    icon button; give that a tooltip, which also becomes its accessible name.
+  - `TextBox.Options.icon` puts a glyph before the text, and `.clearable` adds a × button
+    that empties the field (as `tb.clear()` does: undoably, running `on_change`).
+  - A `TreeNode` has `icon` and `icon_open` (shown while expanded).
+
+  ```zig
+  const up = try lt.Button.create(gpa, .{ .icon = lt.icons.up, .variant = .subtle, .on_click = cb });
+  try up.widget().setTooltip("Up one level (Alt+Up)");
+  const filter = try lt.TextBox.create(gpa, .{ .placeholder = "Filter", .icon = lt.icons.filter, .clearable = true });
+  node.icon = lt.icons.folder;
+  node.icon_open = lt.icons.folder_open;
+  ```
 
 Menus, drop-downs and tooltips are separate top-level windows, so they can extend past
 the edge of the main window.
