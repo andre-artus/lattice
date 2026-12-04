@@ -169,10 +169,16 @@ An app has three objects, which are created in this order and torn down in rever
         .width = 800, .height = 600,          // client size, in DIPs
         .min_width = 400, .min_height = 300,
         .resizable = true,
+        .icon = 1,                           // icon resource id from the app's .rc
     },
     .theme_mode = .system,                   // .system, .light or .dark
 }
 ```
+
+**Window icon.** `.icon` names an icon resource compiled into the exe, for example
+`1 ICON "app.ico"` in a `.rc` file added with `exe.addWin32ResourceFile`. lattice loads it
+at the window's DPI for the title bar, the taskbar and Alt+Tab. Without it the window
+shows the default icon.
 
 `platform.run()` blocks until the last window closes or `platform.quit()` is called.
 To close a window from code, call `ui.window.?.close()`.

@@ -56,6 +56,8 @@ pub const Window = struct {
     click_through: bool = false,
     /// Shared with the UI Automation providers handed out for this window.
     a11y_host: ?*uia.Host = null,
+    /// The icon resource set with `Options.icon`.
+    icon: ?u16 = null,
 
     pub const Kind = enum {
         normal,
@@ -78,6 +80,9 @@ pub const Window = struct {
         owner: ?*Window = null,
         /// Mouse input falls through to the window below (tooltips).
         click_through: bool = false,
+        /// The id of an icon resource in the exe (`1 ICON "app.ico"` in a .rc file), shown
+        /// in the title bar, the taskbar and Alt+Tab. Null: the default window icon.
+        icon: ?u16 = null,
     };
 
     /// Creates a hidden window; call show() when ready. The handler may receive events
@@ -104,6 +109,7 @@ pub const Window = struct {
             .kind = opts.kind,
             .owner = opts.owner,
             .dark = p.isDarkMode(),
+            .icon = opts.icon,
         };
         p.addWindow(self) catch |e| {
             p.gpa.destroy(self);
@@ -129,6 +135,7 @@ pub const Window = struct {
         };
         self.dpi = if (popup) opts.owner.?.dpi else u.GetDpiForWindow(hwnd);
         if (!popup) self.applyTitleBarTheme();
+        self.applyIcon();
         const outer = self.outerSize(opts.width, opts.height);
         if (dialog) {
             // Centred over the owner.
@@ -515,6 +522,19 @@ pub const Window = struct {
             _ = u.DwmSetWindowAttribute(hwnd, u.DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, &on, @sizeOf(base.BOOL));
     }
 
+    /// Loads the `Options.icon` resource at this window's DPI for the title bar (small) and
+    /// Alt+Tab (big). Shared icons: Windows frees them with the process.
+    fn applyIcon(self: *Window) void {
+        const id = self.icon orelse return;
+        const hwnd = self.hwnd orelse return;
+        const inst = self.platform.hinstance;
+        inline for (.{ .{ u.ICON_BIG, u.SM_CXICON }, .{ u.ICON_SMALL, u.SM_CXSMICON } }) |which| {
+            const px = u.GetSystemMetricsForDpi(which[1], self.dpi);
+            if (u.LoadImageW(inst, id, u.IMAGE_ICON, px, px, u.LR_SHARED)) |h|
+                _ = u.SendMessageW(hwnd, u.WM_SETICON, which[0], @bitCast(@intFromPtr(h)));
+        }
+    }
+
     fn dipPoint(self: *const Window, x: i32, y: i32) Point {
         const s = self.scale();
         return .{ .x = @as(f32, @floatFromInt(x)) / s, .y = @as(f32, @floatFromInt(y)) / s };
@@ -599,6 +619,7 @@ pub const Window = struct {
                 const r = fitRect(want, workAreaOf(want), !self.moving);
                 self.unfitted = if (shrunk(want, r)) wanted else null;
                 _ = u.SetWindowPos(hwnd, null, r.left, r.top, r.right - r.left, r.bottom - r.top, u.SWP_NOZORDER | u.SWP_NOACTIVATE);
+                self.applyIcon();
                 self.send(.{ .scale_changed = self.scale() });
                 self.invalidate();
                 return 0;

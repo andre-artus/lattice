@@ -211,6 +211,8 @@ pub const Window = struct {
         kind: Kind = .normal,
         owner: ?*Window = null,
         click_through: bool = false,
+        /// An icon resource id (ignored here).
+        icon: ?u16 = null,
     };
 
     pub fn create(p: *Platform, opts: Options, handler: Handler) !*Window {

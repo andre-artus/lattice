@@ -230,6 +230,16 @@ pub extern "user32" fn UnregisterClassW(WSTR, ?HINSTANCE) callconv(.winapi) BOOL
 pub extern "user32" fn CreateWindowExW(ex: u32, class: WSTR, title: WSTR, style: u32, x: i32, y: i32, w: i32, h: i32, parent: ?HWND, menu: ?HMENU, inst: ?HINSTANCE, param: ?*anyopaque) callconv(.winapi) ?HWND;
 pub extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn DefWindowProcW(HWND, u32, WPARAM, LPARAM) callconv(.winapi) LRESULT;
+pub extern "user32" fn SendMessageW(HWND, u32, WPARAM, LPARAM) callconv(.winapi) LRESULT;
+pub extern "user32" fn LoadImageW(inst: ?HINSTANCE, name: usize, kind: u32, cx: i32, cy: i32, flags: u32) callconv(.winapi) ?*anyopaque;
+pub extern "user32" fn GetSystemMetricsForDpi(index: i32, dpi: u32) callconv(.winapi) i32;
+pub const WM_SETICON = 0x0080;
+pub const ICON_SMALL = 0;
+pub const ICON_BIG = 1;
+pub const IMAGE_ICON = 1;
+pub const LR_SHARED = 0x8000;
+pub const SM_CXICON = 11;
+pub const SM_CXSMICON = 49;
 pub extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) BOOL;
 pub extern "user32" fn GetMessageW(*MSG, ?HWND, u32, u32) callconv(.winapi) BOOL;
 pub extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
