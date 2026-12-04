@@ -353,6 +353,20 @@ them in custom controls.
 None of these calls paint right away. lattice collects the changes and paints once, on
 the next frame.
 
+### Watching a folder
+
+`platform.watchDirectory(path, .{ .subtree = false, .debounce_ms = 150 }, task)` runs
+`task` on the UI thread whenever files or folders in `path` are added, removed, renamed or
+written. A burst of changes, such as an editor saving through a temporary file, arrives
+as one call once things have been quiet for `debounce_ms`. The call doesn't say what
+changed, so look again at what you show. `watch.destroy()` stops it, and no task runs
+after that, even one already queued.
+
+```zig
+app.watch = try platform.watchDirectory(folder, .{}, .of(App, &app, App.folderChanged));
+defer app.watch.destroy();
+```
+
 ### Work on other threads
 
 Widgets belong to the UI thread (the one that runs `platform.run()`). A worker thread

@@ -22,6 +22,27 @@ const TextHit = types.TextHit;
 pub const Event = event.Event(Canvas);
 pub const Handler = event.Handler(Window, Canvas);
 
+/// A folder watch that never fires by itself: tests call `trigger`.
+pub const DirWatch = struct {
+    platform: *Platform,
+    on_change: event.Task,
+    path: []u8,
+
+    pub fn destroy(self: *DirWatch) void {
+        const p = self.platform;
+        for (p.watches.items, 0..) |w, i| if (w == self) {
+            _ = p.watches.swapRemove(i);
+            break;
+        };
+        p.gpa.free(self.path);
+        p.gpa.destroy(self);
+    }
+    /// Test driver: as if the folder changed.
+    pub fn trigger(self: *DirWatch) void {
+        self.on_change.run();
+    }
+};
+
 pub const Platform = struct {
     gpa: std.mem.Allocator,
     text: TextSystem,
@@ -42,6 +63,8 @@ pub const Platform = struct {
     /// Tasks posted from any thread; run by `run` or `runPostedTasks`.
     tasks_lock: std.atomic.Mutex = .unlocked,
     tasks: std.ArrayList(event.Task) = .empty,
+    /// Open folder watches, for tests to `trigger`.
+    watches: std.ArrayList(*DirWatch) = .empty,
     next_files: ?[]const []const u8 = null,
 
     pub const InitOptions = struct {
@@ -57,6 +80,7 @@ pub const Platform = struct {
         self.windows.deinit(self.gpa);
         if (self.clipboard) |*c| c.deinit(self.gpa);
         self.tasks.deinit(self.gpa);
+        self.watches.deinit(self.gpa);
         self.text.deinit();
         self.* = undefined;
     }
@@ -84,6 +108,17 @@ pub const Platform = struct {
         self.lockTasks();
         defer self.tasks_lock.unlock();
         try self.tasks.append(self.gpa, task);
+    }
+
+    /// A watch that only fires when a test calls `DirWatch.trigger` (see `watches`).
+    pub fn watchDirectory(self: *Platform, path: []const u8, opts: event.DirWatchOptions, on_change: event.Task) !*DirWatch {
+        _ = opts;
+        const w = try self.gpa.create(DirWatch);
+        errdefer self.gpa.destroy(w);
+        w.* = .{ .platform = self, .on_change = on_change, .path = try self.gpa.dupe(u8, path) };
+        errdefer self.gpa.free(w.path);
+        try self.watches.append(self.gpa, w);
+        return w;
     }
 
     /// Runs the queued tasks, in posting order (tests call this).

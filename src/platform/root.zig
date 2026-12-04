@@ -28,6 +28,8 @@ pub const TextSystem = impl.TextSystem;
 pub const TextLayout = impl.TextLayout;
 pub const Event = impl.Event;
 pub const Handler = impl.Handler;
+pub const DirWatch = impl.DirWatch;
+pub const DirWatchOptions = event.DirWatchOptions;
 
 pub const Task = event.Task;
 pub const Key = event.Key;

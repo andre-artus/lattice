@@ -12,6 +12,7 @@ const text = @import("text.zig");
 const canvas = @import("canvas.zig");
 const window = @import("window.zig");
 const shell = @import("bindings/shell.zig");
+const watch = @import("watch.zig");
 
 pub const Canvas = canvas.Canvas;
 pub const TextSystem = text.TextSystem;
@@ -19,6 +20,7 @@ pub const TextLayout = text.TextLayout;
 pub const Window = window.Window;
 pub const Event = event.Event(Canvas);
 pub const Handler = event.Handler(Window, Canvas);
+pub const DirWatch = watch.DirWatch(Platform);
 
 /// Per-process state: the window class, Direct2D/DirectWrite factories, the GPU device
 /// shared by every window, and the list of open windows.
@@ -133,6 +135,13 @@ pub const Platform = struct {
         if (self.tasks_signalled) return;
         if (u.PostMessageW(self.task_hwnd.?, WM_TASKS, 0, 0) == 0) return error.PostFailed; // stays queued
         self.tasks_signalled = true;
+    }
+
+    /// Calls `on_change` on the UI thread whenever files or folders in `path` are added,
+    /// removed, renamed or written (bursts are folded into one call). It says only that
+    /// something changed: look again at what you show. `destroy` the watch when done.
+    pub fn watchDirectory(self: *Platform, path: []const u8, opts: event.DirWatchOptions, on_change: event.Task) !*DirWatch {
+        return DirWatch.create(self, path, opts, on_change);
     }
 
     /// Runs the posted tasks (the task window's message does this).
@@ -498,6 +507,7 @@ test {
     _ = @import("bindings/dxgi.zig");
     _ = @import("bindings/dwrite.zig");
     _ = @import("keys.zig");
+    _ = watch;
     _ = text;
 }
 

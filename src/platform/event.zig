@@ -156,6 +156,15 @@ pub const ButtonEvent = struct {
     clicks: u8 = 1,
 };
 
+/// Platform.watchDirectory.
+pub const DirWatchOptions = struct {
+    /// Watch subfolders too.
+    subtree: bool = false,
+    /// Wait this long after the last change before telling the app, so one save (often a
+    /// delete, a rename and a write) arrives as one notification.
+    debounce_ms: u32 = 150,
+};
+
 /// Files dropped on a window from Explorer or another app (`Window.Options.accept_files`).
 pub const FileDrop = struct {
     /// Where they were dropped, in client DIPs.
