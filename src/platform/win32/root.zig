@@ -616,6 +616,11 @@ test "drawImage uploads once, and again after a device loss" {
         dev.dc.setTarget(target.image());
         dev.dc.beginDraw();
         var c: canvas.Canvas = .{ .dc = dev.dc, .brush = dev.brush, .factory = p.d2d_factory, .strokes = &p.strokes, .scale = 1, .device_generation = p.device_losses };
+        c.translate(3, 4);
+        const n = c.native().?;
+        try std.testing.expectEqual(@as(*anyopaque, dev.dc), n.context);
+        try std.testing.expectEqual([6]f32{ 1, 0, 0, 1, 3, 4 }, n.transform);
+        c.translate(-3, -4);
         c.drawImage(img, .{ .x = 0, .y = 0, .w = 32, .h = 16 }, .{ .fit = .contain });
         const first = img.native;
         c.drawImage(img, .{ .x = 0, .y = 16, .w = 32, .h = 16 }, .{ .fit = .cover, .opacity = 0.5 });

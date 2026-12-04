@@ -344,6 +344,7 @@ fn controlType(r: a11y.Role) i32 {
         .column_header => b.control.header_item,
         .calendar => b.control.calendar,
         .separator => b.control.separator,
+        .image => b.control.image,
         .tooltip => b.control.tool_tip,
         .dialog, .window => b.control.window,
     };

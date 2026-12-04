@@ -1,0 +1,225 @@
+//! lattice_svg tests: thumbnails rendered by real workers from real files (on WARP), and
+//! SvgView's fit and zoom arithmetic.
+
+const std = @import("std");
+const lt = @import("lattice");
+const qsvg = @import("qwire_svg");
+const ThumbnailLoader = @import("thumbnails.zig").ThumbnailLoader;
+const SvgView = @import("view.zig").SvgView;
+
+const gpa = std.testing.allocator;
+const io = std.testing.io;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+
+extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+
+const plain = "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><rect width='200' height='100' fill='#0067c0'/></svg>";
+/// A large blur: worth a draft pass first.
+const costly =
+    \\<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>
+    \\<filter id='b'><feGaussianBlur stdDeviation='20'/></filter>
+    \\<circle cx='50' cy='50' r='40' fill='orange' filter='url(#b)'/></svg>
+;
+
+const Files = struct {
+    tmp: std.testing.TmpDir,
+    root: [:0]u8,
+
+    fn init() !Files {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        try tmp.dir.writeFile(io, .{ .sub_path = "plain.svg", .data = plain });
+        try tmp.dir.writeFile(io, .{ .sub_path = "costly.svg", .data = costly });
+        try tmp.dir.writeFile(io, .{ .sub_path = "broken.svg", .data = "this is not svg" });
+        return .{ .tmp = tmp, .root = try tmp.dir.realPathFileAlloc(io, ".", gpa) };
+    }
+    fn deinit(self: *Files) void {
+        gpa.free(self.root);
+        self.tmp.cleanup();
+    }
+    fn path(self: *const Files, buf: []u8, name: []const u8) []const u8 {
+        return std.fmt.bufPrint(buf, "{s}\\{s}", .{ self.root, name }) catch unreachable;
+    }
+};
+
+const Ready = struct {
+    calls: usize = 0,
+    users: [16]usize = undefined,
+    fn on(self: *Ready, user: usize) void {
+        if (self.calls < self.users.len) self.users[self.calls] = user;
+        self.calls += 1;
+    }
+};
+
+/// Runs posted UI tasks until `done` says so (or about five seconds pass).
+fn pumpUntil(platform: *lt.Platform, ctx: anytype, comptime done: fn (@TypeOf(ctx)) bool) !void {
+    var waited: usize = 0;
+    while (!done(ctx)) : (waited += 1) {
+        if (waited > 1000) return error.Timeout;
+        platform.runPostedTasks();
+        Sleep(5);
+    }
+}
+
+test "thumbnails render on workers, fitted into their box, with a draft first when costly" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    var files = try Files.init();
+    defer files.deinit();
+    var platform: lt.Platform = undefined;
+    try platform.init(gpa, .{ .software = true });
+    defer platform.deinit();
+    var ready: Ready = .{};
+    const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 2, .on_ready = .of(Ready, &ready, Ready.on) });
+    defer loader.destroy();
+
+    var b1: [512]u8 = undefined;
+    var b2: [512]u8 = undefined;
+    var b3: [512]u8 = undefined;
+    var b4: [512]u8 = undefined;
+    const p_plain = files.path(&b1, "plain.svg");
+    const p_costly = files.path(&b2, "costly.svg");
+    const p_broken = files.path(&b3, "broken.svg");
+    const p_missing = files.path(&b4, "missing.svg");
+
+    try expect(loader.request(p_plain, 64, 64, .visible, 1).image == null);
+    _ = loader.request(p_costly, 64, 64, .visible, 2);
+    _ = loader.request(p_broken, 64, 64, .prefetch, 3);
+    _ = loader.request(p_missing, 64, 64, .prefetch, 4);
+
+    const S = struct {
+        l: *ThumbnailLoader,
+        p: [4][]const u8,
+        fn done(s: @This()) bool {
+            for (s.p) |p| {
+                const st = s.l.get(p, 64, 64).state;
+                if (st != .final and st != .failed) return false;
+            }
+            return true;
+        }
+    };
+    try pumpUntil(&platform, S{ .l = loader, .p = .{ p_plain, p_costly, p_broken, p_missing } }, S.done);
+
+    // 200 × 100 fitted into 64 × 64.
+    const t = loader.get(p_plain, 64, 64);
+    try expectEqual(@as(u32, 64), t.image.?.width);
+    try expectEqual(@as(u32, 32), t.image.?.height);
+    try expectEqual(@as(?f32, 2), t.aspect);
+    // Opaque blue in the middle (premultiplied BGRA).
+    const mid = (16 * 64 + 32) * 4;
+    try expectEqual([4]u8{ 0xc0, 0x67, 0x00, 0xff }, t.image.?.pixels[mid..][0..4].*);
+
+    try expectEqual(@as(u32, 64), loader.get(p_costly, 64, 64).image.?.width);
+    try expectEqual(lt.Image, @TypeOf(loader.get(p_costly, 64, 64).image.?.*));
+    try expectEqualStrings("not an SVG file", loader.get(p_broken, 64, 64).failure);
+    try expectEqualStrings("file not found", loader.get(p_missing, 64, 64).failure);
+    try expectEqual(@as(usize, 64 * 32 * 4 + 64 * 64 * 4), loader.cachedBytes());
+
+    // The costly drawing came back twice (draft, final), plus aspect notes for both.
+    var costly_calls: usize = 0;
+    for (ready.users[0..@min(ready.calls, ready.users.len)]) |u| {
+        if (u == 2) costly_calls += 1;
+    }
+    try expect(costly_calls >= 3);
+    // A size not asked for isn't there.
+    try expect(loader.get(p_plain, 32, 32).image == null);
+}
+
+test "retargeted requests are dropped; the cache stays within its budget" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    var files = try Files.init();
+    defer files.deinit();
+    var platform: lt.Platform = undefined;
+    try platform.init(gpa, .{ .software = true });
+    defer platform.deinit();
+    // Room for one 64 × 32 thumbnail (8 KB) only.
+    const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 1, .budget_bytes = 10_000 });
+    defer loader.destroy();
+    var b1: [512]u8 = undefined;
+    const p = files.path(&b1, "plain.svg");
+
+    // Ten sizes asked for, then all made unwanted at once: most never render.
+    for (0..10) |i| _ = loader.request(p, @intCast(40 + i), 20, .prefetch, i);
+    loader.retarget();
+    const Idle = struct {
+        l: *ThumbnailLoader,
+        fn done(s: @This()) bool {
+            var it = s.l.entries.valueIterator();
+            while (it.next()) |e| if (e.job != null) return false;
+            return true;
+        }
+    };
+    try pumpUntil(&platform, Idle{ .l = loader }, Idle.done);
+    var kept: usize = 0;
+    var it = loader.entries.valueIterator();
+    while (it.next()) |e| {
+        try expect(e.image != null); // dropped ones without an image are forgotten
+        kept += 1;
+    }
+    try expect(kept < 10);
+
+    // Two that are wanted now: the older one is evicted to stay within budget once
+    // a newer epoch starts.
+    _ = loader.request(p, 64, 64, .visible, 0);
+    try pumpUntil(&platform, Idle{ .l = loader }, Idle.done);
+    loader.retarget();
+    _ = loader.request(p, 60, 60, .visible, 1);
+    try pumpUntil(&platform, Idle{ .l = loader }, Idle.done);
+    try expect(loader.cachedBytes() <= 10_000);
+    try expect(loader.get(p, 60, 60).image != null);
+    try expect(loader.get(p, 64, 64).image == null);
+}
+
+test "destroying the loader with work in flight frees everything" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    var files = try Files.init();
+    defer files.deinit();
+    var platform: lt.Platform = undefined;
+    try platform.init(gpa, .{ .software = true });
+    defer platform.deinit();
+    const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 3 });
+    var b1: [512]u8 = undefined;
+    var b2: [512]u8 = undefined;
+    for (0..20) |i| _ = loader.request(files.path(&b1, "plain.svg"), @intCast(30 + i), 30, .visible, i);
+    for (0..5) |i| _ = loader.request(files.path(&b2, "costly.svg"), @intCast(30 + i), 30, .visible, i);
+    Sleep(20); // some rendered, some posted, some still queued
+    loader.destroy(); // the testing allocator reports any leak
+}
+
+test "svg view fits the picture and zooms around a point" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    const view = try SvgView.create(gpa, .{});
+    defer view.base.destroy();
+    try view.setBytes(plain);
+    view.base.bounds = .{ .x = 0, .y = 0, .w = 400, .h = 400 };
+    try expectEqual([2]f32{ 200, 100 }, view.pictureSize().?);
+
+    // Contain: 200 × 100 scaled by 2 into 400 × 400, centred vertically.
+    var m = view.transform();
+    try expectEqual(@as(f32, 2), m.a);
+    try expectEqual(@as(f32, 0), m.e);
+    try expectEqual(@as(f32, 100), m.f);
+
+    // Zooming keeps the point under the pointer still.
+    const at: lt.Point = .{ .x = 100, .y = 150 };
+    const before = invert(m, at);
+    view.zoomBy(2, at);
+    m = view.transform();
+    try expectEqual(@as(f32, 4), m.a);
+    const after = invert(m, at);
+    try expect(@abs(before.x - after.x) < 1e-3 and @abs(before.y - after.y) < 1e-3);
+
+    view.resetView();
+    try expectEqual(@as(f32, 2), view.transform().a);
+
+    // Bad markup: the view says why and shows nothing.
+    try std.testing.expectError(error.InvalidSvg, view.setBytes("<html/>"));
+    try expect(view.drawing == null and view.failure != null);
+}
+
+/// The drawing point that `m` puts at `p` (no rotation or skew).
+fn invert(m: qsvg.Matrix, p: lt.Point) lt.Point {
+    return .{ .x = (p.x - m.e) / m.a, .y = (p.y - m.f) / m.d };
+}
+
+const expectEqualStrings = std.testing.expectEqualStrings;

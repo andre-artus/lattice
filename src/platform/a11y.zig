@@ -41,6 +41,8 @@ pub const Role = enum {
     column_header,
     calendar,
     separator,
+    /// A picture (SvgView); its name describes it.
+    image,
     tooltip,
     dialog,
     window,

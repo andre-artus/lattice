@@ -250,3 +250,19 @@ test "caret index after a multi-byte character" {
     try std.testing.expectEqual(3, (TextHit{ .index = 1, .trailing = true, .inside = true }).caretIndex(text));
     try std.testing.expectEqual(1, (TextHit{ .index = 1, .trailing = false, .inside = true }).caretIndex(text));
 }
+
+/// The backend's own drawing context, for libraries that draw with the platform's API
+/// directly (lattice_svg plays SVG drawings through Direct2D). From `Canvas.native`.
+pub const NativeCanvas = struct {
+    api: Api,
+    /// `.d2d`: the window's ID2D1DeviceContext, between BeginDraw and EndDraw, with the
+    /// canvas's clips pushed. Leave its transform, target and clips as you found them.
+    context: *anyopaque,
+    /// The canvas's current transform, from local DIPs to the context's coordinates:
+    /// x' = a·x + c·y + e, y' = b·x + d·y + f (Direct2D's and qwire's convention).
+    transform: [6]f32,
+    /// DIPs to physical pixels (1.0 at 96 dpi).
+    scale: f32,
+
+    pub const Api = enum { d2d };
+};

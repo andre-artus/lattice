@@ -195,6 +195,7 @@ zig build run-inputs    # milestone 3: text boxes, combo boxes, lists, scrolling
 zig build run-gallery   # milestone 4: every standard control, menus, dialogs
 zig build run-grid_million  # milestones 5-6: DataGrid over a million rows, editable
 zig build run-tiles     # TileView: 10,000 tiles rendered on a worker thread
+zig build run-svg_gallery -- FOLDER  # lattice_svg: SVG thumbnails and a zoomable SVG view
 zig build bench         # milestone 7: grid sort, group and paint timings (ReleaseFast)
 zig build docs          # API reference into zig-out/docs
 zig build -Dbackend=headless
@@ -206,6 +207,10 @@ As a dependency:
 const lattice = b.dependency("lattice", .{ .target = target, .optimize = optimize });
 exe.root_module.addImport("lattice", lattice.module("lattice"));
 // Windows: exe.subsystem = .windows; embed a per-monitor-v2 manifest (see res/app.manifest).
+
+// Optional SVG support (thumbnails, SvgView), drawn by qwire; only then is qwire fetched:
+const lattice = b.dependency("lattice", .{ .target = target, .optimize = optimize, .svg = true });
+exe.root_module.addImport("lattice_svg", lattice.module("lattice_svg"));
 ```
 
 ## Layout
@@ -223,8 +228,11 @@ src/core/                    widget.zig, ui.zig, event.zig, theme.zig, a11y.zig,
 src/controls/                label, button, checkbox, panel, stack, grid, textbox (+ text_edit),
                              scrollbar, scrollview, listbox, combobox, datepicker, timepicker,
                              ...; tests*.zig
+src/svg/                     lattice_svg (optional, needs qwire): thumbnails.zig
+                             (ThumbnailLoader), view.zig (SvgView), sync.zig, tests.zig
 src/controls/datagrid/       source.zig (DataSource, formatting, parsing), view.zig (sorting,
                              grouping), selection.zig, tsv.zig, grid.zig
-examples/counter.zig, hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig, tiles.zig
+examples/counter.zig, hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig, tiles.zig,
+                             svg_gallery.zig
 bench/bench.zig             timings for the grid's sort, group and paint (zig build bench)
 ```

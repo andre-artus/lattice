@@ -27,11 +27,15 @@ theme mode or the system theme changes, so edits to it don't last. You can still
 Supporting custom themes means letting the app supply its own light and dark `Theme`
 values, which the Ui would then switch between.
 
-**No single-image control, and no icons in controls.** `TileView` shows galleries of
-pictures, and a custom control can draw one with `Canvas.drawImage`, but buttons, menu
-items, list rows, tree nodes and tabs still show text only, and there is no plain image
-control. An SVG view is being built; see the [design](design/images-and-tiles.md).
-Images are drawn from pixels only: there is no loader for PNG or JPEG files.
+**No icons in controls, and no PNG or JPEG loading.** `TileView` shows galleries,
+`SvgView` (in the optional `lattice_svg` module) shows one SVG, and a custom control can
+draw pixels with `Canvas.drawImage`. But buttons, menu items, list rows, tree nodes and
+tabs still show text only, and there is no control for a bitmap image file: pixels have
+to come from the app, or from SVG through `lattice_svg`.
+
+**SVG is Windows only.** `lattice_svg` draws with qwire, which uses Direct2D and
+DirectWrite. Other backends would need another SVG renderer behind the same API. Until
+qwire is published, lattice finds it as a path dependency (`../qwire`, next to lattice).
 
 ## Input
 

@@ -411,6 +411,11 @@ pub const Canvas = struct {
     }
 
     /// Records where `img` goes (see `Command.image`); nothing is uploaded.
+    /// No native context: tests draw through the recorded commands only.
+    pub fn native(_: *Canvas) ?types.NativeCanvas {
+        return null;
+    }
+
     pub fn drawImage(self: *Canvas, img: *image.Image, dst: Rect, opts: image.DrawImageOptions) void {
         const p = image.placement(img.width, img.height, dst, opts.fit);
         if (p.dst.w <= 0 or p.dst.h <= 0) return;

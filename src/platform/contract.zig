@@ -4,7 +4,7 @@
 const std = @import("std");
 
 const required = .{
-    .{ "Platform", .{ "init", "deinit", "run", "quit", "isDarkMode", "InitOptions", "clipboardText", "setClipboardText", "caretBlinkMs", "deviceLost", "locale", "now", "messageBox", "openFiles", "saveFile", "postToUi" } },
+    .{ "Platform", .{ "init", "deinit", "run", "quit", "isDarkMode", "InitOptions", "clipboardText", "setClipboardText", "caretBlinkMs", "deviceLost", "locale", "now", "messageBox", "openFiles", "saveFile", "postToUi", "runPostedTasks" } },
     .{ "Window", .{
         "create",    "destroy",    "close",         "show",        "hide",
         "isVisible", "invalidate", "setTitle",      "scale",       "clientSize",
@@ -17,7 +17,7 @@ const required = .{
         "clear",         "save",            "restore",     "translate",     "pushClip",
         "popClip",       "snap",            "pixel",       "fillRect",      "strokeRect",
         "fillRoundRect", "strokeRoundRect", "fillEllipse", "strokeEllipse", "drawLine",
-        "fillPath",      "strokePath",      "drawText",      "drawImage",
+        "fillPath",      "strokePath",      "drawText",      "drawImage",     "native",
     } },
     .{ "TextSystem", .{ "init", "deinit" } },
     .{ "TextLayout", .{ "init", "deinit", "size", "bounds", "baseline", "lineCount", "setMaxWidth", "hitTest", "caretRect", "selectionRects" } },

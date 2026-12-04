@@ -17,6 +17,7 @@ pub const TextAlign = types.TextAlign;
 pub const VerticalAlign = types.VerticalAlign;
 pub const TextOptions = types.TextOptions;
 pub const TextHit = types.TextHit;
+pub const NativeCanvas = types.NativeCanvas;
 pub const Path = @import("path.zig").Path;
 const image = @import("image.zig");
 pub const Image = image.Image;

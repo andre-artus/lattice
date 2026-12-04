@@ -102,6 +102,7 @@ pub const Path = gfx.Path;
 pub const TextStyle = gfx.TextStyle;
 pub const TextOptions = gfx.TextOptions;
 pub const Image = gfx.Image;
+pub const NativeCanvas = gfx.NativeCanvas;
 pub const Fit = gfx.Fit;
 pub const DrawImageOptions = gfx.DrawImageOptions;
 

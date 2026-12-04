@@ -157,6 +157,13 @@ pub const Canvas = struct {
     /// Draws `img` into `dst` (DIPs) with `opts.fit`. The first draw uploads the pixels to
     /// the GPU; the copy stays with the image until it is released, the device is lost or
     /// `dropNative` is called.
+    /// The Direct2D device context and the current transform, for drawing with Direct2D
+    /// directly (see gfx.NativeCanvas).
+    pub fn native(self: *Canvas) ?types.NativeCanvas {
+        const m = self.dc.getTransform();
+        return .{ .api = .d2d, .context = self.dc, .transform = .{ m.m11, m.m12, m.m21, m.m22, m.dx, m.dy }, .scale = self.scale };
+    }
+
     pub fn drawImage(self: *Canvas, img: *Image, dst: Rect, opts: image.DrawImageOptions) void {
         if (img.native != null and img.native_generation != self.device_generation) img.dropNative();
         if (img.native == null) {

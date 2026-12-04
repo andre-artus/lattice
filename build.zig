@@ -7,12 +7,20 @@
 //!
 //! Windows apps should also embed `res/app.manifest` (per-monitor DPI awareness) and set
 //! `exe.subsystem = .windows`; see the examples below.
+//!
+//! SVG support (thumbnails, an SVG view) is the optional `lattice_svg` module, built on
+//! qwire. Ask for it with the `svg` option; only then is qwire fetched and built:
+//!
+//!     const lattice = b.dependency("lattice", .{ .target = target, .optimize = optimize, .svg = true });
+//!     exe.root_module.addImport("lattice_svg", lattice.module("lattice_svg"));
 
 const std = @import("std");
 
 pub const Backend = enum { auto, win32, headless };
 
 const examples = [_][]const u8{ "hello", "counter", "widgets", "inputs", "gallery", "grid_million", "tiles" };
+/// Examples that need lattice_svg (built only with `-Dsvg`, the default in this repository).
+const svg_examples = [_][]const u8{"svg_gallery"};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{
@@ -21,7 +29,23 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const backend_opt = b.option(Backend, "backend", "Platform backend (default: auto, from the target OS)") orelse .auto;
 
-    const lattice = addLattice(b, "lattice", target, optimize, resolve(backend_opt, target.result.os.tag), true);
+    const backend = resolve(backend_opt, target.result.os.tag);
+    const lattice = addLattice(b, "lattice", target, optimize, backend, true);
+    // On by default when building lattice itself, off when lattice is someone's dependency.
+    const svg_opt = b.option(bool, "svg", "Build the lattice_svg module (SVG through qwire; Windows only)") orelse b.isRoot();
+    const lattice_svg: ?*std.Build.Module = if (svg_opt and backend == .win32) blk: {
+        const q = b.lazyDependency("qwire", .{ .target = target, .optimize = optimize }) orelse break :blk null;
+        break :blk b.addModule("lattice_svg", .{
+            .root_source_file = b.path("src/svg/root.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "lattice", .module = lattice },
+                .{ .name = "qwire_svg", .module = q.module("svg") },
+                .{ .name = "qwire_win", .module = q.module("win") },
+            },
+        });
+    } else null;
 
     // ------------------------------------------------------------ examples
     inline for (examples) |name| {
@@ -45,6 +69,23 @@ pub fn build(b: *std.Build) void {
         run.addPassthruArgs();
         b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
     }
+
+    if (lattice_svg) |svg| inline for (svg_examples) |name| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path("examples/" ++ name ++ ".zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{ .{ .name = "lattice", .module = lattice }, .{ .name = "lattice_svg", .module = svg } },
+        });
+        const exe = b.addExecutable(.{ .name = name, .root_module = mod, .win32_manifest = b.path("res/app.manifest") });
+        exe.subsystem = .windows;
+        const install = b.addInstallArtifact(exe, .{});
+        b.getInstallStep().dependOn(&install.step);
+        const run = b.addRunArtifact(exe);
+        run.step.dependOn(&install.step);
+        run.addPassthruArgs();
+        b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
+    };
 
     // ------------------------------------------------------------ API reference
     // `zig build docs` writes the generated reference to zig-out/docs (open index.html
@@ -88,6 +129,7 @@ pub fn build(b: *std.Build) void {
         const win = addLattice(b, "lattice-win32", target, optimize, .win32, false);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = win })).step);
     }
+    if (lattice_svg) |svg| test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = svg, .name = "test-svg" })).step);
 }
 
 fn resolve(opt: Backend, os: std.Target.Os.Tag) Backend {

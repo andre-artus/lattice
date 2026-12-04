@@ -1,7 +1,7 @@
 # Design: images, galleries and the qwire bridge
 
-Status: agreed direction, 2026-12-04. Work is being built in the order given in
-[Order of work](#order-of-work); this document is updated as pieces land.
+Status: built, 2026-12-04. Everything in [Order of work](#order-of-work) has landed;
+where the result differs from the plan, the sections below say so.
 
 Done so far:
 
@@ -9,7 +9,9 @@ Done so far:
 - `gfx.Image`, `Canvas.drawImage` and `platform.postToUi` (`src/gfx/image.zig`, both
   backends). Differences from the sketch below are noted there.
 - `TileView` (`src/controls/tileview.zig`) and `examples/tiles.zig`, which drives it from a
-  worker thread the way `ThumbnailLoader` will.
+  worker thread the way `ThumbnailLoader` does.
+- The native drawing hook (`Canvas.native`), the `lattice_svg` module (`src/svg/`) with
+  `ThumbnailLoader` and `SvgView`, and `examples/svg_gallery.zig`.
 - All the qwire changes listed below (qwire commits `5044ede`..`a64cd9c`). Where the
   result differs from the original plan, the list says so.
 
@@ -86,10 +88,12 @@ it works even when no lattice window is open. The headless backend runs the queu
 
 ### Native drawing hook
 
-`canvas.native()` on win32 returns `{ dc: *anyopaque /* ID2D1DeviceContext */, transform,
-scale }`, with the current clip already pushed. It gives SVG vector playback (`SvgView`) a
-real Direct2D context, without lattice knowing about qwire. Code using it checks
-`lt.platform.backend == .win32` at compile time.
+`canvas.native()` returns `?gfx.NativeCanvas { api = .d2d, context /* ID2D1DeviceContext */,
+transform, scale }` on win32, with the current clips already pushed, and null on the
+headless backend. It is part of the backend contract, so portable code compiles everywhere
+and checks for null. It gives SVG vector playback (`SvgView`) a real Direct2D context,
+without lattice knowing about qwire. qwire takes its Direct2D factory from the context,
+so its geometries match lattice's device.
 
 ### FlowPanel
 
@@ -143,9 +147,13 @@ const Source = struct {
 
 ### SvgView
 
-Shows one SVG as vectors through the native hook: parse and build happen on a worker,
-and `Drawing.draw` runs in `paint`. It has fit modes, zoom and pan, and rebuilds without
-re-parsing when the theme changes. qwire's diagnostics go to `on_diagnostics`.
+Shows one SVG as vectors through the native hook: `Drawing.draw` runs in `paint`. It has
+fit modes, zoom (wheel, around the pointer) and pan (drag), and rebuilds without re-parsing
+when the theme changes.
+
+As built: `load` parses on the UI thread, which is fast enough for typical files; a
+worker-thread load (with the view showing the thumbnail meanwhile) is a later step.
+Diagnostics are not surfaced yet.
 
 ### ThumbnailLoader
 
@@ -161,13 +169,23 @@ request(key, pixel_w, pixel_h, theme, priority) ─┐
              UI thread: make gfx.Image, put in LRU cache (byte budget), tileChanged(i)
 ```
 
+As built: the probe posts the aspect ratio as soon as it has read the root tag. The
+loader's API is `request(path, w, h, priority, user)`, `get`, `retarget` (marks every
+pending request unwanted until requested again, and starts a cache epoch), `setTheme` and
+`on_ready(user)`. Workers wait on a condition variable and pick the most urgent job each
+time. Results go back through a mailbox object that outlives the loader if a drain task
+is still queued when it is destroyed.
+
 - The **key** is the path plus pixel size plus theme. Pixel size includes the DPI scale,
   so a DPI change makes new keys and old entries age out of the LRU.
 - **Cancelling:** when a request leaves the prefetch range, its atomic cancel flag is set.
-  qwire checks it between elements while building, and the loader checks it between
-  stages.
-- **Theme change:** the cached `Document` per path (in a smaller LRU) is rebuilt and
-  rendered again, without parsing again.
+  qwire checks it while building (`BuildOptions.cancel`), and the loader checks it between
+  stages and before starting a job.
+- **Theme change:** as built, a theme change parses again; caching the `Document` per
+  path to skip that is a later optimisation. Thumbnails for the old theme stay cached
+  until evicted, so switching back is instant.
+- **Eviction:** least recently used first, never an image requested since the last
+  `retarget` (so what is on screen stays) or one still being rendered.
 - **Failures** (parse errors, limits hit, time budget used up) give a "broken image"
   tile with the reason, never a stuck placeholder.
 
@@ -228,7 +246,7 @@ already takes one, so lattice only has to expose its own).
 2. lattice core: `TileView`, tested with generated images in headless tests (done).
 3. qwire: size probe, fit helper, quality, cost, render limits, `renderInto` (done).
 4. lattice: native drawing hook; `lattice_svg` with `ThumbnailLoader` and `SvgView`; a
-   gallery example that opens a folder of SVGs.
+   gallery example that opens a folder of SVGs (done).
 
 ## Open questions
 

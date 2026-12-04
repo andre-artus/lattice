@@ -56,7 +56,7 @@ lattice's own build steps:
 | Command | What it does |
 |---|---|
 | `zig build` | builds the library and every example into `zig-out/bin` |
-| `zig build run-counter` | runs an example (`counter`, `hello`, `widgets`, `inputs`, `gallery`, `grid_million`, `tiles`) |
+| `zig build run-counter` | runs an example (`counter`, `hello`, `widgets`, `inputs`, `gallery`, `grid_million`, `tiles`, `svg_gallery`) |
 | `zig build test` | headless unit tests (Debug and ReleaseSafe), plus the win32 backend's own tests on Windows |
 | `zig build docs` | writes the API reference to `zig-out/docs` |
 | `zig build bench` | grid sorting, grouping and painting timings (ReleaseFast) |
@@ -505,6 +505,55 @@ does this for 10,000 tiles.
 - **Methods:** `selectedIndex`, `isSelected(i)`, `setSelectedIndex`, `ensureVisible`,
   `setTileSize`, `visibleRange`, `tileRect`.
 
+### SVG: thumbnails and SvgView
+
+The optional `lattice_svg` module draws SVG with [qwire](../../qwire) (Windows only). Ask
+for it with the build option `.svg = true` (see the README) and import `lattice_svg`.
+
+**`ThumbnailLoader`** renders thumbnails on worker threads and caches them as `lt.Image`s,
+so it can feed a `TileView` directly:
+
+```zig
+const loader = try lsvg.ThumbnailLoader.create(gpa, &platform, init.io, .{
+    .on_ready = .of(App, app, App.onReady), // fn (*App, user: usize) void → tiles.tileChanged(user)
+});
+defer loader.destroy();
+
+// In the TileView source:
+fn tile(self: *App, i: usize) lt.Tile {
+    const t = self.loader.request(self.paths[i], 256, 256, .visible, i); // cheap when cached
+    return .{ .caption = name(i), .image = t.image, .failed = t.state == .failed, .aspect = t.aspect };
+}
+fn visible(self: *App, on_screen: lt.TileRange, prefetch: lt.TileRange) void {
+    self.loader.retarget(); // what isn't requested again below is dropped
+    for (on_screen.first..on_screen.end) |i| _ = self.loader.request(self.paths[i], 256, 256, .visible, i);
+    for (prefetch.first..prefetch.end) |i| _ = self.loader.request(self.paths[i], 256, 256, .prefetch, i);
+}
+```
+
+- A thumbnail fits inside the requested pixel size, keeping its aspect ratio. Include
+  the DPI scale in the size, and round it (to multiples of 32, say) so small resizes
+  reuse the cache.
+- The aspect ratio arrives first (read from the file's root tag), so placeholders take
+  the right shape. Drawings that are costly to render (filters, blends, big blurs) come
+  back as a quick draft first, then sharp. Visible requests go first.
+- Failures (unreadable file, not SVG, too slow to render) come back as `.failed` with a
+  short reason in `failure`.
+- `setTheme` builds for the light or dark scheme from then on; `budget_bytes` caps the
+  cache. `io` must be usable from other threads, as `std.process.Init.io` is.
+
+**`SvgView`** shows one SVG as vectors, sharp at any zoom: `view.load(io, path)` or
+`view.setBytes(markup)`. It fits the picture (`fit`, default `.contain`); the wheel zooms
+around the pointer, dragging pans, and a double click, Home or 0 fits again (+ and -
+zoom too). It follows the app's light or dark theme. Several views can share one
+`qwire.Context` (`.context`).
+
+[`examples/svg_gallery.zig`](../examples/svg_gallery.zig) puts both together: a folder's
+thumbnails on the left, the selected file on the right.
+
+For other libraries that draw with Direct2D, `canvas.native()` returns the device
+context and the current transform inside `paint` (null on the headless backend).
+
 ## 11. Menus, tool bars, context menus and tooltips
 
 ```zig
@@ -720,7 +769,8 @@ that option to the dependency. `src/controls/tests.zig` has many more examples
 | `GroupBox`, `Panel` | captioned frame; background or card | gallery, widgets |
 | `Stack`, `Grid` | layout containers | every example |
 | `FlowPanel` | wrapping rows that reflow with the width | (tests) |
-| `TileView` | virtualized grid of picture tiles with captions | tiles |
+| `TileView` | virtualized grid of picture tiles with captions | tiles, svg_gallery |
+| `SvgView` (lattice_svg) | one SVG as vectors, with zoom and pan | svg_gallery |
 | `ScrollView` | scrolls one child | inputs, gallery |
 | `Splitter` | two panes with a draggable bar | gallery |
 | `MenuBar`, `ContextMenu` | menus with shortcuts, check items and submenus | gallery |
@@ -734,7 +784,7 @@ What lattice does not do yet, with workarounds, is listed in
 [limitations.md](limitations.md). In short:
 
 - Windows is the only real backend.
-- There are no custom themes, no image control and no icons in controls.
+- There are no custom themes and no icons in controls; images come from pixels or SVG only.
 - There is no drag and drop, and TextBox has no built-in context menu.
 - Widgets belong to the UI thread; other threads use `postToUi`.
 - There is no guide yet for writing your own controls.

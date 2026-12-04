@@ -190,6 +190,7 @@ pub const control = struct {
     pub const header = 50034;
     pub const header_item = 50035;
     pub const separator = 50038;
+    pub const image = 50006;
 };
 
 // ---------------------------------------------------------------- interfaces

@@ -3,6 +3,10 @@
     .version = "0.0.1",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0xced309c810807420,
-    .dependencies = .{},
+    .dependencies = .{
+        // Only for the optional lattice_svg module (`-Dsvg`); apps that don't use it never
+        // fetch or build qwire.
+        .qwire = .{ .path = "../qwire", .lazy = true },
+    },
     .paths = .{ "build.zig", "build.zig.zon", "src", "res", "README.md" },
 }
