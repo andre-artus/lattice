@@ -265,6 +265,14 @@ pub const SvgView = struct {
         self.base.invalidate();
     }
 
+    /// Changes the text shown while there is no picture (say, "Select a file" once a
+    /// folder is open). Borrowed, as `Options.placeholder`: keep it alive (a literal).
+    pub fn setPlaceholder(self: *SvgView, text: []const u8) void {
+        if (std.mem.eql(u8, text, self.placeholder)) return;
+        self.placeholder = text;
+        if (self.drawing == null) self.base.invalidate();
+    }
+
     /// The picture's size in CSS px, if one is loaded.
     pub fn pictureSize(self: *const SvgView) ?[2]f32 {
         const d = self.doc orelse return null;

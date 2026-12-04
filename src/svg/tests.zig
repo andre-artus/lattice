@@ -346,6 +346,15 @@ const Loads = struct {
     }
 };
 
+test "svg view: the placeholder can change after creation" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    const view = try SvgView.create(gpa, .{ .placeholder = "Open a file" });
+    defer view.widget().destroy();
+    try std.testing.expectEqualStrings("Open a file", view.placeholder);
+    view.setPlaceholder("Select a file");
+    try std.testing.expectEqualStrings("Select a file", view.placeholder);
+}
+
 test "svg view loads on a worker; a newer load wins; failures say why" {
     if (lt.platform.backend != .win32) return error.SkipZigTest;
     var files = try Files.init();

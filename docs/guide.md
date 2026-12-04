@@ -621,7 +621,9 @@ in `.keys` (active while the view has focus), or call `resetView()`, `zoomIn()` 
 It follows the app's light or dark theme. `view.setTheme(theme)` builds with a host theme
 instead, such as a folder stylesheet's variables and text colour from
 `qwire.HostStyle`; the view keeps its own copy, and null goes back to following the app.
-`view.setBackground(color)` paints a colour behind the picture. Several views can share
+`view.setBackground(color)` paints a colour behind the picture. While there is no
+picture the view shows `.placeholder`; `view.setPlaceholder(text)` changes it, for
+example to "Select a file" once a folder is open. Several views can share
 one `qwire.Context` (`.context`).
 
 [`examples/svg_gallery.zig`](../examples/svg_gallery.zig) puts both together: a folder's
