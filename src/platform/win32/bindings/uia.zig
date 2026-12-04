@@ -77,7 +77,9 @@ pub const E_INVALIDARG = base.hresult(0x80070057);
 pub const E_OUTOFMEMORY = base.hresult(0x8007000E);
 pub const E_POINTER = base.hresult(0x80004003);
 
-pub const ProviderOptions_ServerSideProvider = 0x1;
+// 0x1 is ProviderOptions_ClientSideProvider: with it UIA still answers tree and
+// pattern calls, but never routes raised events to IUIAutomation handlers.
+pub const ProviderOptions_ServerSideProvider = 0x2;
 pub const ProviderOptions_UseComThreading = 0x20;
 
 pub const NavigateDirection = enum(i32) { parent = 0, next_sibling = 1, previous_sibling = 2, first_child = 3, last_child = 4 };

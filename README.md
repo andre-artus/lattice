@@ -143,12 +143,15 @@ and time pickers.
     Grid, GridItem, Table, TableItem and ScrollItem patterns. Events (focus, selection,
     menus opened and closed, structure and property changes) are raised only while a
     client listens.
-  - Events reach WinEvent-driven clients (screen readers, the MSAA bridge). UIA fires a
-    WinEvent for each raised event carrying a fresh non-negative object id, and the window
-    resolves it through `UiaReturnRawElementProvider`. Pure UIA COM clients (an
-    `IUIAutomation` event handler) see the tree, properties and patterns, but in testing
-    they did not get these events. A minimal stand-alone provider shows the same thing,
-    while WPF's events do arrive.
+  - Events reach both kinds of client. `IUIAutomation` handlers (Narrator, Inspect-style
+    tools) get them from UIA directly; this needs `ProviderOptions_ServerSideProvider`
+    (0x2). With 0x1, which is `ClientSideProvider`, UIA still serves the tree and the
+    patterns but never routes events to handlers. WinEvent-driven clients (the MSAA
+    bridge) get a WinEvent whose non-negative object id the window resolves through
+    `UiaReturnRawElementProvider`.
+  - Checked with Narrator on the gallery: it announces focus moves ("Bluetooth, check
+    box, checked, Alt+B"; "Basics, tab item, 1 of 3, selected"), toggle changes
+    ("unchecked", "checked") and slider steps ("41", "42").
   - Tests drive the tree through the headless backend: roles and names, item navigation,
     actions, grid cells, and notifications.
   - Gaps: no TextPattern (text boxes expose Value only), the NumberBox step buttons are
