@@ -194,6 +194,7 @@ zig build run-widgets   # milestone 2: controls, layout, focus, themes
 zig build run-inputs    # milestone 3: text boxes, combo boxes, lists, scrolling
 zig build run-gallery   # milestone 4: every standard control, menus, dialogs
 zig build run-grid_million  # milestones 5-6: DataGrid over a million rows, editable
+zig build run-tiles     # TileView: 10,000 tiles rendered on a worker thread
 zig build bench         # milestone 7: grid sort, group and paint timings (ReleaseFast)
 zig build docs          # API reference into zig-out/docs
 zig build -Dbackend=headless
@@ -224,6 +225,6 @@ src/controls/                label, button, checkbox, panel, stack, grid, textbo
                              ...; tests*.zig
 src/controls/datagrid/       source.zig (DataSource, formatting, parsing), view.zig (sorting,
                              grouping), selection.zig, tsv.zig, grid.zig
-examples/counter.zig, hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig
+examples/counter.zig, hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig, tiles.zig
 bench/bench.zig             timings for the grid's sort, group and paint (zig build bench)
 ```

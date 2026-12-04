@@ -7,6 +7,11 @@ pub const CheckState = @import("checkbox.zig").CheckState;
 pub const Panel = @import("panel.zig").Panel;
 pub const Stack = @import("stack.zig").Stack;
 pub const FlowPanel = @import("flowpanel.zig").FlowPanel;
+const tileview = @import("tileview.zig");
+pub const TileView = tileview.TileView;
+pub const Tile = tileview.Tile;
+pub const TileSource = tileview.Source;
+pub const TileRange = tileview.Range;
 pub const Axis = @import("stack.zig").Axis;
 pub const Grid = @import("grid.zig").Grid;
 pub const Track = @import("grid.zig").Track;
@@ -66,5 +71,6 @@ test {
         _ = @import("tests_pickers.zig");
         _ = @import("tests_grid_dates.zig");
         _ = @import("tests_a11y.zig");
+        _ = @import("tests_tiles.zig");
     }
 }

@@ -81,6 +81,8 @@ pub const ListBox = struct {
     offset: f32 = 0,
     /// Scroll the current row to the middle at the next arrange (see `centerOn`).
     center_pending: bool = false,
+    /// An item to scroll into view once the list is laid out (`ensureVisible` before then).
+    reveal_pending: ?usize = null,
     vbar: *ScrollBar,
     row_height: ?f32,
     visible_rows: usize,
@@ -235,7 +237,11 @@ pub const ListBox = struct {
     pub fn ensureVisible(self: *ListBox, i: usize) void {
         const rh = self.rowHeight();
         const view = self.viewHeight();
-        if (view <= 0) return; // not laid out yet: arrange will do it
+        if (view <= 0) {
+            self.reveal_pending = i; // not laid out yet: arrange will do it
+            return;
+        }
+        self.reveal_pending = null;
         const top = @as(f32, @floatFromInt(i)) * rh;
         if (top < self.offset) {
             self.setOffset(top);
@@ -370,7 +376,8 @@ pub const ListBox = struct {
         const t = ui.theme.scrollbar_size;
         self.vbar.base.arrange(ui, .{ .x = b.w - t - 1, .y = 1, .w = t, .h = b.h - 2 });
         if (self.center_pending) self.centerCurrent();
-        if (self.current) |c| self.ensureVisible(c);
+        // Only a pending request: a relayout must not undo the user's scrolling.
+        if (self.reveal_pending) |i| if (i < self.count()) self.ensureVisible(i);
     }
 
     fn paint(w: *Widget, ctx: *core.PaintContext) void {

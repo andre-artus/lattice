@@ -12,7 +12,7 @@ const std = @import("std");
 
 pub const Backend = enum { auto, win32, headless };
 
-const examples = [_][]const u8{ "hello", "counter", "widgets", "inputs", "gallery", "grid_million" };
+const examples = [_][]const u8{ "hello", "counter", "widgets", "inputs", "gallery", "grid_million", "tiles" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{

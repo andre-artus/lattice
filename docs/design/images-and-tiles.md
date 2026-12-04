@@ -8,6 +8,8 @@ Done so far:
 - `FlowPanel` (`src/controls/flowpanel.zig`).
 - `gfx.Image`, `Canvas.drawImage` and `platform.postToUi` (`src/gfx/image.zig`, both
   backends). Differences from the sketch below are noted there.
+- `TileView` (`src/controls/tileview.zig`) and `examples/tiles.zig`, which drives it from a
+  worker thread the way `ThumbnailLoader` will.
 - All the qwire changes listed below (qwire commits `5044ede`..`a64cd9c`). Where the
   result differs from the original plan, the list says so.
 
@@ -112,10 +114,13 @@ A virtualized grid of tiles. It stores no data.
 ```zig
 const Source = struct {
     count: fn (ctx) usize,
-    /// Caption (borrowed) and image (null while loading: a placeholder is drawn).
+    /// Caption (borrowed), image (null while loading: a placeholder is drawn), whether
+    /// loading failed (a "broken" mark), and the picture's aspect if known early (the
+    /// placeholder takes that shape).
     tile: fn (ctx, i: usize) Tile,
-    /// Optional: the visible range changed; prefetch is a range around it.
-    visible: ?fn (ctx, first: usize, last: usize, prefetch_first: usize, prefetch_last: usize) void,
+    /// Optional: the tiles on screen and the prefetch range around them (both half-open
+    /// `Range`s), called after layout and scrolling when either changes.
+    visible: ?fn (ctx, on_screen: Range, prefetch: Range) void,
 };
 ```
 
@@ -125,10 +130,12 @@ const Source = struct {
 - Selection works like ListBox: single or multiple, with Ctrl- and Shift-click.
   Keyboard: arrows in both directions, Page Up/Down, Home/End, Enter calls
   `on_activate`.
+- When the width changes the column count, the tile at the top stays at the top (the
+  pixel offset would land somewhere unrelated).
 - `itemsChanged()` means the count changed. `tileChanged(i)` means a tile's image is
   ready, and redraws only that tile if it is visible.
 - For screen readers it is a list whose items are named by their captions (UIA grid
-  pattern later).
+  pattern later). Type-ahead on captions is not done yet.
 - Later: a "justified" mode, with rows of equal height and widths following each image's
   aspect ratio. It needs the size probe, so it waits for that.
 
@@ -218,7 +225,7 @@ already takes one, so lattice only has to expose its own).
 ## Order of work
 
 1. lattice core: `FlowPanel`, `gfx.Image` + `drawImage`, `postToUi` (all done).
-2. lattice core: `TileView`, tested with generated images in headless tests.
+2. lattice core: `TileView`, tested with generated images in headless tests (done).
 3. qwire: size probe, fit helper, quality, cost, render limits, `renderInto` (done).
 4. lattice: native drawing hook; `lattice_svg` with `ThumbnailLoader` and `SvgView`; a
    gallery example that opens a folder of SVGs.

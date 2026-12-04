@@ -56,7 +56,7 @@ lattice's own build steps:
 | Command | What it does |
 |---|---|
 | `zig build` | builds the library and every example into `zig-out/bin` |
-| `zig build run-counter` | runs an example (`counter`, `hello`, `widgets`, `inputs`, `gallery`, `grid_million`) |
+| `zig build run-counter` | runs an example (`counter`, `hello`, `widgets`, `inputs`, `gallery`, `grid_million`, `tiles`) |
 | `zig build test` | headless unit tests (Debug and ReleaseSafe), plus the win32 backend's own tests on Windows |
 | `zig build docs` | writes the API reference to `zig-out/docs` |
 | `zig build bench` | grid sorting, grouping and painting timings (ReleaseFast) |
@@ -275,6 +275,7 @@ try lt.FlowPanel.create(gpa, .{
 ```
 
 Put it in a `ScrollView` for long collections. Its height follows the width it's given.
+For hundreds of pictures or more, use `TileView` ([section 10](#10-lists-and-combo-boxes)).
 
 Other containers:
 
@@ -473,6 +474,36 @@ it with `setSelected` and `setItems`.
 `TreeView` also works on demand. `tree.add(parent, text)` returns a node, and
 `setExpanded` opens it. A node marked `lazy` calls `on_expand` the first time it opens,
 so the app can add its children then.
+
+### Picture galleries: TileView
+
+`TileView` is a virtualized grid of picture tiles, each an image with an optional caption.
+It keeps no data: a source gives it the count and, for each tile it is about to draw, the
+caption and image (null while loading: a placeholder is drawn). An optional third
+function hears which tiles are on screen, and a wider prefetch range around them:
+
+```zig
+.source = lt.TileSource.of(Photos, &app.photos, Photos.count, Photos.tile, Photos.visible),
+// fn count(*Photos) usize
+// fn tile(*Photos, i: usize) lt.Tile   // .{ .caption, .image, .failed, .aspect }
+// fn visible(*Photos, on_screen: lt.TileRange, prefetch: lt.TileRange) void
+```
+
+The usual pattern: in `visible`, queue the missing pictures of the prefetch range for a
+worker thread and release pictures far outside it. The worker renders pixels and hands
+them back with `platform.postToUi`; the UI thread wraps them in an `lt.Image` and calls
+`view.tileChanged(i)`, which redraws only if tile `i` is on screen. Call
+`view.itemsChanged()` when the count changes. [`examples/tiles.zig`](../examples/tiles.zig)
+does this for 10,000 tiles.
+
+- **Layout:** as many columns of at least `min_tile` DIPs as fit; tiles then stretch to
+  fill the row, up to `max_tile`. A tile's picture area is `width / aspect` tall, plus a
+  caption line when `captions` is on. `fit` (default `.contain`) places each picture. When
+  the width changes, the tile at the top stays at the top.
+- **Selection** works like ListBox (`multiple`, `selected`, `on_select`, `on_activate`),
+  and the arrow keys move in both directions.
+- **Methods:** `selectedIndex`, `isSelected(i)`, `setSelectedIndex`, `ensureVisible`,
+  `setTileSize`, `visibleRange`, `tileRect`.
 
 ## 11. Menus, tool bars, context menus and tooltips
 
@@ -689,6 +720,7 @@ that option to the dependency. `src/controls/tests.zig` has many more examples
 | `GroupBox`, `Panel` | captioned frame; background or card | gallery, widgets |
 | `Stack`, `Grid` | layout containers | every example |
 | `FlowPanel` | wrapping rows that reflow with the width | (tests) |
+| `TileView` | virtualized grid of picture tiles with captions | tiles |
 | `ScrollView` | scrolls one child | inputs, gallery |
 | `Splitter` | two panes with a draggable bar | gallery |
 | `MenuBar`, `ContextMenu` | menus with shortcuts, check items and submenus | gallery |

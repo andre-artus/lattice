@@ -27,12 +27,11 @@ theme mode or the system theme changes, so edits to it don't last. You can still
 Supporting custom themes means letting the app supply its own light and dark `Theme`
 values, which the Ui would then switch between.
 
-**No image control, and no icons in controls.** `lt.Image` and `Canvas.drawImage` exist,
-so a custom control can draw pictures, but buttons, menu items, list rows, tree nodes
-and tabs still show text only, and there is no ready-made image control. A gallery
-control (`TileView`) and an SVG view are being built; see the
-[design](design/images-and-tiles.md). Images are drawn from pixels only: there is no
-loader for PNG or JPEG files.
+**No single-image control, and no icons in controls.** `TileView` shows galleries of
+pictures, and a custom control can draw one with `Canvas.drawImage`, but buttons, menu
+items, list rows, tree nodes and tabs still show text only, and there is no plain image
+control. An SVG view is being built; see the [design](design/images-and-tiles.md).
+Images are drawn from pixels only: there is no loader for PNG or JPEG files.
 
 ## Input
 
@@ -78,3 +77,6 @@ These used to be limitations:
   focus. When they don't have focus, the wheel still scrolls the page around them.
 - Other threads can now post work to the UI thread (`platform.postToUi`), and custom
   controls can draw images (`lt.Image`, `Canvas.drawImage`).
+- `ListBox` used to jump back to its current item whenever the window was laid out
+  again (for example when a label's text changed), undoing the user's scrolling. It now
+  scrolls an item into view only when asked to.
