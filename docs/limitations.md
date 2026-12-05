@@ -27,12 +27,13 @@ theme mode or the system theme changes, so edits to it don't last. You can still
 Supporting custom themes means letting the app supply its own light and dark `Theme`
 values, which the Ui would then switch between.
 
-**Icons in only some controls, and no PNG or JPEG loading.** Buttons, text boxes and tree
-nodes take an icon from the system icon font (`lt.icons`). Menu items, list rows and tabs
-still show text only. `TileView` shows galleries, `SvgView` (in the optional `lattice_svg`
-module) shows one SVG, and a custom control can draw pixels with `Canvas.drawImage`, but
-there is no control for a bitmap image file: pixels have to come from the app, or from SVG
-through `lattice_svg`. Icons need Segoe MDL2 Assets, which Windows 10 and 11 have.
+**One-colour icons only, and no PNG or JPEG loading.** Icons (`lt.icons`, `lt.Icon`) are
+small SVG drawings in a subset lattice draws itself, in one colour: no gradients,
+transforms, text or several colours, and no ICO, ICNS or bitmap icons
+([icons.md](icons.md) covers the subset and the ideas for later). `TileView` shows
+galleries, `SvgView` (in the optional `lattice_svg` module) shows one SVG, and a custom
+control can draw pixels with `Canvas.drawImage`, but there is no control for a bitmap image
+file: pixels have to come from the app, or from SVG through `lattice_svg`.
 
 **SVG is Windows only.** `lattice_svg` draws with qwire, which uses Direct2D and
 DirectWrite. Other backends would need another SVG renderer behind the same API. Until

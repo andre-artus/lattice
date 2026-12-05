@@ -26,7 +26,9 @@ principles that govern lattice. The [guide](guide.md) says how to use it, and
   menu accelerators, IME text inline at the caret, and the clipboard.
 - Every widget describes itself for accessibility (role, name, state), served through UI
   Automation, so screen readers and automation tools can use lattice apps.
-- Icons come from the system icon font (Segoe MDL2 Assets), not bundled image files.
+- Icons are thin-line drawings in the style of Windows' own, but they are small SVG files
+  that lattice draws itself, not a system font, so they work on every backend (see
+  [icons.md](icons.md)).
 
 ## 3. The app decides; controls provide
 

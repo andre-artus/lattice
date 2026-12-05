@@ -670,19 +670,24 @@ reading `item.tag`.
 
 The other pieces:
 
-- **Tool bars:** `lt.ToolBar.button(gpa, "Save", cb)` and `lt.ToolBar.separator(gpa)`
-  make the children of a `ToolBar`.
+- **Tool bars:** `lt.ToolBar.iconButton(gpa, lt.icons.save, "Save (Ctrl+S)", cb)` (a
+  square icon button; the text is its tooltip and accessible name),
+  `lt.ToolBar.button(gpa, "Save", cb)` and `lt.ToolBar.separator(gpa)` make the children
+  of a `ToolBar`.
 - **Context menus:** `const cm = try lt.ContextMenu.create(gpa)`, then `cm.add(...)` and
   `cm.attach(widget)`. A right click or the Menu key opens it. The app owns it and calls
   `cm.destroy()` after the widgets that use it.
 - **Tooltips:** `w.setTooltip("Saves the file (Ctrl+S)")`.
-- **Icons:** glyphs from the system icon font (Segoe MDL2 Assets, on Windows 10 and
-  11), named by code point; `lt.icons` names common ones.
-  - `Button.Options.icon` draws a glyph before the text. With no text, it makes a square
+- **Icons:** small SVG drawings that lattice draws itself, in the colour of the
+  control's state; `lt.icons` has 37 built-in ones, and `lt.Icon.fromSvg(@embedFile(…))`
+  makes your own. See [icons.md](icons.md) for the SVG subset, states and sizes.
+  - `Button.Options.icon` draws an icon before the text. With no text, it makes a square
     icon button; give that a tooltip, which also becomes its accessible name.
-  - `TextBox.Options.icon` puts a glyph before the text, and `.clearable` adds a × button
+  - `TextBox.Options.icon` puts an icon before the text, and `.clearable` adds a × button
     that empties the field (as `tb.clear()` does: undoably, running `on_change`).
   - A `TreeNode` has `icon` and `icon_open` (shown while expanded).
+  - Menu items (`.icon`), tabs (`Page.icon`) and list rows (`ListBox.Source.ofIcons`)
+    take icons too.
 
   ```zig
   const up = try lt.Button.create(gpa, .{ .icon = lt.icons.up, .variant = .subtle, .on_click = cb });
@@ -898,7 +903,8 @@ What lattice does not do yet, with workarounds, is listed in
 [limitations.md](limitations.md). In short:
 
 - Windows is the only real backend.
-- There are no custom themes and no icons in controls; images come from pixels or SVG only.
+- There are no custom themes; icons are one-colour SVG drawings; images come from pixels
+  or SVG only.
 - Files can be dropped on a window, but there is no dragging between controls, and
   TextBox has no built-in context menu.
 - Widgets belong to the UI thread; other threads use `postToUi`.

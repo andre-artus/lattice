@@ -7,6 +7,7 @@ macOS and Linux backends can be added later. No dependencies.
 ownership, layout, callbacks, every control), and
 [docs/limitations.md](docs/limitations.md) lists what lattice doesn't do yet.
 [docs/principles.md](docs/principles.md) states the design rules lattice follows.
+[docs/icons.md](docs/icons.md) covers icons: making your own, states, sizes, and plans.
 `zig build docs` generates the API reference into `zig-out/docs`; serve it with
 `python -m http.server -d zig-out/docs` and open http://localhost:8000.
 
@@ -200,8 +201,11 @@ and time pickers.
   - `Platform.watchDirectory`: a folder (or tree) changed, debounced, on the UI thread.
   - `Ui.on_unhandled_input` for keys and mouse buttons no widget used, and
     `Ui.on_theme_changed` when light and dark switch.
-  - Icons from the system icon font (`lt.icons`) in buttons (icon-only too), text boxes
-    (leading icon, clear button) and tree nodes.
+  - Icons (see [docs/icons.md](docs/icons.md)): small SVG drawings lattice draws itself
+    on any backend, in the colour of the control's state, with less detail at small sizes
+    through CSS media queries. 37 built-in (`lt.icons`), or your own with
+    `lt.Icon.fromSvg`. Buttons (icon-only too), tool bars, text boxes (leading icon, clear
+    button), tree nodes, menu items, tabs and list rows take them.
 
 ## Use
 
