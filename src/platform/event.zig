@@ -234,6 +234,17 @@ pub const FileDialogOptions = struct {
     folders: bool = false,
 };
 
+/// Where a top-level window sits, to save at exit and restore at the next start: its restored
+/// frame (the size and place it returns to from maximized), in physical screen pixels, and
+/// whether it is maximized. Restoring keeps it on a monitor that is still there.
+pub const WindowPlacement = struct {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    maximized: bool = false,
+};
+
 /// Where a popup goes relative to its anchor.
 pub const Placement = enum {
     /// Below (or above, when there's no room): drop-downs, tooltips.

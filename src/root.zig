@@ -90,6 +90,7 @@ pub const Popup = core.Popup;
 
 pub const Platform = platform.Platform;
 pub const Window = platform.Window;
+pub const WindowPlacement = platform.WindowPlacement;
 pub const Event = platform.Event;
 pub const Handler = platform.Handler;
 pub const Key = platform.Key;

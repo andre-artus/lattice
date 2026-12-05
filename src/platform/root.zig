@@ -50,6 +50,7 @@ pub const MessageResult = event.MessageResult;
 pub const FileFilter = event.FileFilter;
 pub const FileDialogOptions = event.FileDialogOptions;
 pub const Placement = event.Placement;
+pub const WindowPlacement = event.WindowPlacement;
 
 test {
     _ = event;

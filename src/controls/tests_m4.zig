@@ -898,3 +898,16 @@ test "icon view: size, colour by tone or override, disabled, description" {
     try expectEqualStrings("Problem", plain.base.vtable.describe(&plain.base).name);
     try expect(!plain.base.flags.focusable and !plain.base.flags.hit_test);
 }
+
+test "window placement: given at creation, read back, set again" {
+    if (platform.backend != .headless) return error.SkipZigTest;
+    var p: platform.Platform = undefined;
+    try p.init(gpa, .{});
+    defer p.deinit();
+    const saved: platform.WindowPlacement = .{ .x = 40, .y = 60, .width = 900, .height = 700, .maximized = true };
+    const ui = try Ui.create(gpa, &p, .{ .window = .{ .width = 300, .height = 200, .placement = saved }, .theme_mode = .light });
+    defer ui.destroy();
+    try expectEqual(saved, ui.window.?.placement().?);
+    ui.window.?.setPlacement(.{ .x = 1, .y = 2, .width = 3, .height = 4 });
+    try expect(!ui.window.?.placement().?.maximized);
+}

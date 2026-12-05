@@ -233,6 +233,8 @@ pub const Window = struct {
     /// Tests set this to receive notifications in `a11y_log`, as if a screen reader ran.
     a11y_listening: bool = false,
     a11y_log: std.ArrayList(a11y.Notification) = .empty,
+    /// The placement set by `Options.placement` or `setPlacement` (tests read it).
+    saved_placement: ?event.WindowPlacement = null,
 
     pub const Kind = enum { normal, popup, dialog };
 
@@ -248,6 +250,8 @@ pub const Window = struct {
         click_through: bool = false,
         /// An icon resource id (ignored here).
         icon: ?u16 = null,
+        /// Kept and returned by `placement()` (headless windows have no screen position).
+        placement: ?event.WindowPlacement = null,
         /// Tests inject `files_dropped` events either way.
         accept_files: bool = false,
     };
@@ -263,6 +267,7 @@ pub const Window = struct {
             .kind = opts.kind,
             .owner = opts.owner,
             .click_through = opts.click_through,
+            .saved_placement = opts.placement,
         };
         try self.title.appendSlice(p.gpa, opts.title);
         errdefer self.title.deinit(p.gpa);
@@ -311,6 +316,14 @@ pub const Window = struct {
     pub fn hide(self: *Window) void {
         self.visible = false;
     }
+    /// Headless: the last placement set, or the client size at 0,0 at scale 1.
+    pub fn placement(self: *const Window) ?event.WindowPlacement {
+        if (self.saved_placement) |p| return p;
+        return .{ .x = 0, .y = 0, .width = @intFromFloat(self.size.w), .height = @intFromFloat(self.size.h) };
+    }
+    pub fn setPlacement(self: *Window, p: event.WindowPlacement) void {
+        self.saved_placement = p;
+    }
     pub fn isVisible(self: *const Window) bool {
         return self.visible;
     }
@@ -323,9 +336,9 @@ pub const Window = struct {
     }
     /// Shows a popup window next to `anchor` (its owner's client coordinates, DIPs) at
     /// `size`; returns the size it got. Headless: always below, never clamped.
-    pub fn showPopup(self: *Window, anchor: Rect, size: Size, placement: event.Placement) Size {
+    pub fn showPopup(self: *Window, anchor: Rect, size: Size, side: event.Placement) Size {
         self.popup_anchor = anchor;
-        self.popup_placement = placement;
+        self.popup_placement = side;
         if (size.w != self.size.w or size.h != self.size.h) self.resize(size);
         self.visible = true;
         return self.size;

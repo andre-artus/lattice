@@ -59,6 +59,8 @@ pub const Window = struct {
     a11y_host: ?*uia.Host = null,
     /// The icon resource set with `Options.icon`.
     icon: ?u16 = null,
+    /// `show()` maximizes (a restored placement said so).
+    show_maximized: bool = false,
 
     pub const Kind = enum {
         normal,
@@ -87,6 +89,10 @@ pub const Window = struct {
         /// Accept files dropped from Explorer and other apps: they arrive as
         /// `files_dropped` events.
         accept_files: bool = false,
+        /// Where a normal window starts (a placement saved from `placement()` at the last
+        /// exit), instead of `width`/`height` at the system's default position. Kept on a
+        /// monitor that is still there; `maximized` takes effect at `show()`.
+        placement: ?event.WindowPlacement = null,
     };
 
     /// Creates a hidden window; call show() when ready. The handler may receive events
@@ -152,7 +158,8 @@ pub const Window = struct {
         } else {
             _ = u.SetWindowPos(hwnd, null, 0, 0, outer.x, outer.y, u.SWP_NOMOVE | u.SWP_NOZORDER | u.SWP_NOACTIVATE);
         }
-        if (!popup) {
+        if (opts.placement) |pl| if (opts.kind == .normal) self.setPlacement(pl);
+        if (!popup and opts.placement == null) {
             // A size asked for in DIPs can come out bigger than the screen at high scales.
             var r: u.RECT = undefined;
             _ = u.GetWindowRect(hwnd, &r);
@@ -176,8 +183,43 @@ pub const Window = struct {
     }
 
     pub fn show(self: *Window) void {
-        if (self.hwnd) |h| _ = u.ShowWindow(h, if (self.kind == .popup) u.SW_SHOWNOACTIVATE else u.SW_SHOW);
+        const cmd: i32 = if (self.kind == .popup) u.SW_SHOWNOACTIVATE else if (self.show_maximized) u.SW_SHOWMAXIMIZED else u.SW_SHOW;
+        self.show_maximized = false;
+        if (self.hwnd) |h| _ = u.ShowWindow(h, cmd);
         if (self.kind == .dialog) self.activate();
+    }
+
+    /// Where the window is now, to save and restore at the next start (`setPlacement`,
+    /// `Options.placement`): its restored frame in screen pixels and whether it is maximized.
+    pub fn placement(self: *const Window) ?event.WindowPlacement {
+        const h = self.hwnd orelse return null;
+        var wp: u.WINDOWPLACEMENT = .{};
+        if (u.GetWindowPlacement(h, &wp) == 0) return null;
+        const r = wp.rcNormalPosition;
+        return .{
+            .x = r.left,
+            .y = r.top,
+            .width = r.right - r.left,
+            .height = r.bottom - r.top,
+            .maximized = wp.showCmd == u.SW_SHOWMAXIMIZED or (self.isVisible() and u.IsZoomed(h) != 0),
+        };
+    }
+
+    /// Moves and sizes the window to a saved placement, kept on the monitor nearest it (and
+    /// no bigger than its work area). A hidden window maximizes at `show()`; a visible one
+    /// at once.
+    pub fn setPlacement(self: *Window, pl: event.WindowPlacement) void {
+        const h = self.hwnd orelse return;
+        if (pl.width <= 0 or pl.height <= 0) return;
+        const want: u.RECT = .{ .left = pl.x, .top = pl.y, .right = pl.x + pl.width, .bottom = pl.y + pl.height };
+        const r = fitRect(want, workAreaOf(want), true);
+        const visible = self.isVisible();
+        var wp: u.WINDOWPLACEMENT = .{
+            .showCmd = if (!visible) u.SW_HIDE else if (pl.maximized) u.SW_SHOWMAXIMIZED else u.SW_SHOWNORMAL,
+            .rcNormalPosition = r,
+        };
+        _ = u.SetWindowPlacement(h, &wp);
+        if (!visible) self.show_maximized = pl.maximized;
     }
 
     pub fn hide(self: *Window) void {
@@ -215,7 +257,7 @@ pub const Window = struct {
     /// Shows this popup next to `anchor` (in its owner's client DIPs): below it if there's
     /// room on that monitor, else above, else on the roomier side, shortened. Returns the
     /// client size (DIPs) it got.
-    pub fn showPopup(self: *Window, anchor: Rect, size: Size, placement: event.Placement) Size {
+    pub fn showPopup(self: *Window, anchor: Rect, size: Size, side: event.Placement) Size {
         const hwnd = self.hwnd orelse return size;
         const owner = self.owner orelse return size;
         const owner_hwnd = owner.hwnd orelse return size;
@@ -247,7 +289,7 @@ pub const Window = struct {
         var h: i32 = @intFromFloat(@round(size.h * s));
         var x: i32 = undefined;
         var y: i32 = undefined;
-        switch (placement) {
+        switch (side) {
             .below => {
                 const below = work.bottom - a.bottom;
                 const above = a.top - work.top;
@@ -859,6 +901,12 @@ fn fitRect(r: u.RECT, work: u.RECT, move: bool) u.RECT {
         top = std.math.clamp(top, work.top, work.bottom - h);
     }
     return .{ .left = left, .top = top, .right = left + w, .bottom = top + h };
+}
+
+test "fitRect keeps a saved placement on a monitor that is still there" {
+    // Saved on a second monitor to the left that has since gone: moved onto the primary.
+    const primary: u.RECT = .{ .left = 0, .top = 0, .right = 1920, .bottom = 1040 };
+    try std.testing.expectEqual(u.RECT{ .left = 0, .top = 100, .right = 1200, .bottom = 900 }, fitRect(.{ .left = -1700, .top = 100, .right = -500, .bottom = 900 }, primary, true));
 }
 
 test "fitRect keeps a window on its monitor" {

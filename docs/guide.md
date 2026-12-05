@@ -204,6 +204,13 @@ first when the user closes the window (set the `*bool` it gets to keep the windo
 for example to ask about unsaved work); it is also the place to save settings such as
 the window size. `ui.on_closed` runs once the window is gone.
 
+**Remembering where the window was.** `ui.window.?.placement()` returns an
+`lt.WindowPlacement`: the restored frame (the size and place it goes back to from
+maximized), in screen pixels, and `maximized`. Save its fields in `on_close_requested`.
+At the next start, pass the saved value as `.window = .{ .placement = saved }`. The
+window opens there, kept on a monitor that still exists and no bigger than its work area,
+and maximizes when it is shown. `setPlacement` moves a window that is already open.
+
 **Units.** All sizes and positions are DIPs (device-independent pixels, 1/96 inch) as
 `f32`. lattice scales them to each monitor's DPI and redraws when the window moves to a
 monitor with a different DPI.

@@ -154,6 +154,17 @@ pub const HWND_MESSAGE: HWND = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))))
 pub const SW_HIDE = 0;
 pub const SW_SHOWNOACTIVATE = 4;
 pub const SW_SHOW = 5;
+pub const SW_SHOWMAXIMIZED = 3;
+pub const SW_SHOWNORMAL = 1;
+pub const WPF_ASYNCWINDOWPLACEMENT = 4;
+pub const WINDOWPLACEMENT = extern struct {
+    length: u32 = @sizeOf(WINDOWPLACEMENT),
+    flags: u32 = 0,
+    showCmd: u32 = 0,
+    ptMinPosition: POINT = .{ .x = 0, .y = 0 },
+    ptMaxPosition: POINT = .{ .x = 0, .y = 0 },
+    rcNormalPosition: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
+};
 pub const SW_SHOWDEFAULT = 10;
 pub const SWP_NOSIZE = 0x1;
 pub const SWP_NOMOVE = 0x2;
@@ -272,6 +283,9 @@ pub extern "user32" fn EnableWindow(HWND, BOOL) callconv(.winapi) BOOL;
 pub extern "user32" fn IsWindowEnabled(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn SetForegroundWindow(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn GetWindowRect(HWND, *RECT) callconv(.winapi) BOOL;
+pub extern "user32" fn GetWindowPlacement(HWND, *WINDOWPLACEMENT) callconv(.winapi) BOOL;
+pub extern "user32" fn SetWindowPlacement(HWND, *const WINDOWPLACEMENT) callconv(.winapi) BOOL;
+pub extern "user32" fn IsZoomed(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn ClientToScreen(HWND, *POINT) callconv(.winapi) BOOL;
 pub extern "user32" fn IsWindowVisible(HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn SetTimer(?HWND, usize, u32, ?*const anyopaque) callconv(.winapi) usize;
