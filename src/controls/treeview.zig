@@ -7,7 +7,7 @@
 //! Keys: Up/Down, Home/End, Page Up/Down move; Right expands (or steps into the first child);
 //! Left collapses (or steps to the parent); numpad * expands the selected node and everything
 //! under it; Enter activates; typing jumps by prefix. A right click selects the row under the
-//! pointer before the context menu (if any) opens.
+//! pointer before the context menu (if any) opens; `context_click` tells `on_select` so.
 
 const std = @import("std");
 const gfx = @import("../gfx/root.zig");
@@ -68,6 +68,9 @@ pub const TreeView = struct {
     offset: f32 = 0,
     vbar: *ScrollBar,
     on_select: core.Callback(*TreeView),
+    /// True while `on_select` runs for a right click (selecting what a context menu will act
+    /// on), so an app that opens the selection on select can leave it until the menu says.
+    context_click: bool = false,
     on_activate: core.Callback(*TreeView),
     /// A node is about to show its children (`expanding`); fill a lazy node here.
     on_expand: core.Callback(*TreeView),
@@ -529,7 +532,11 @@ pub const TreeView = struct {
                 if (b.button == .right and ctx.target == w) {
                     // Select what the context menu will act on; leave the event unhandled so
                     // the menu still opens on release.
-                    if (self.rowAt(b.pos)) |i| self.userSelect(self.rows.items[i]);
+                    if (self.rowAt(b.pos)) |i| {
+                        self.context_click = true;
+                        defer self.context_click = false;
+                        self.userSelect(self.rows.items[i]);
+                    }
                     return;
                 }
                 if (b.button != .left or ctx.target != w) return;

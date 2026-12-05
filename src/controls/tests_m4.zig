@@ -859,9 +859,23 @@ test "tree view: expand all, collapse all, reveal, insert, right click selects" 
     f.layout();
     const bounds = tv.base.absoluteBounds();
     const rh = f.ui.theme.list_row_height;
+    var seen: SeenContext = .{};
+    tv.on_select = .of(SeenContext, &seen, SeenContext.tree);
     f.clickButton(bounds.x + 80, bounds.y + 4 + rh * 0.5, .right); // row 0: "0"
     try expect(tv.selected == first);
+    // ...and tells on_select it was a right click; a left click doesn't.
+    try expectEqual(@as(?bool, true), seen.context);
+    try expect(!tv.context_click);
+    f.clickButton(bounds.x + 80, bounds.y + 4 + rh * 1.5, .left); // row 1: "a"
+    try expectEqual(@as(?bool, false), seen.context);
 }
+
+const SeenContext = struct {
+    context: ?bool = null,
+    fn tree(self: *SeenContext, tv: *controls.TreeView) void {
+        self.context = tv.context_click;
+    }
+};
 
 test "icon view: size, colour by tone or override, disabled, description" {
     var f: Fixture = .{};

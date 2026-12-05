@@ -556,7 +556,9 @@ so the app can add its children then.
   collapsed ancestor. Use it to highlight something that may be inside a collapsed branch
   without opening the branch.
 - **Context menus:** a right click selects the row under the pointer first. A
-  `ContextMenu` attached to the tree then acts on `tree.selected`.
+  `ContextMenu` attached to the tree then acts on `tree.selected`. `on_select` runs for
+  that selection too, with `tree.context_click` set: an app that opens what's selected
+  (a file list) should skip that while the menu decides.
 
 ### Picture galleries: TileView
 
