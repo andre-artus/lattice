@@ -19,6 +19,7 @@ pub const TextOptions = types.TextOptions;
 pub const TextHit = types.TextHit;
 pub const NativeCanvas = types.NativeCanvas;
 pub const Path = @import("path.zig").Path;
+pub const Vector = @import("vector.zig").Vector;
 const image = @import("image.zig");
 pub const Image = image.Image;
 pub const Fit = image.Fit;
@@ -32,5 +33,6 @@ pub const TextLayout = platform.TextLayout;
 test {
     _ = types;
     _ = @import("path.zig");
+    _ = @import("vector.zig");
     _ = image;
 }

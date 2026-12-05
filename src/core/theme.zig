@@ -71,8 +71,8 @@ pub const Theme = struct {
     body_strong: TextStyle = .{ .size = 14, .weight = .semibold },
     subtitle: TextStyle = .{ .size = 20, .weight = .semibold },
     title: TextStyle = .{ .size = 28, .weight = .semibold },
-    /// The icon font (controls' `icon` glyphs); the size is the controls' default.
-    icon: TextStyle = .{ .family = "Segoe MDL2 Assets", .size = 16 },
+    /// The size of controls' icons, in DIPs (the built-in icons are drawn for 16).
+    icon_size: f32 = 16,
 
     pub const light: Theme = .{
         .is_dark = false,

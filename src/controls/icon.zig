@@ -1,71 +1,102 @@
-//! Icons: glyphs from the system icon font (Segoe MDL2 Assets, on Windows 10 and 11),
-//! named by code point. Buttons, text boxes and tree nodes take an `Icon`; `icons` names
-//! the common ones. Any code point of the font works.
+//! Icons: small SVG drawings in one colour, drawn by lattice itself on every backend (see
+//! `gfx.Vector` for the SVG subset). A control paints an icon in the colour of its state
+//! (normal, hovered, pressed, disabled, selected), so `fill` and `stroke` mean the current
+//! colour whatever they say. Buttons, tool bars, text boxes, tree nodes, menu items, tabs and
+//! list rows take an `Icon`; `icons` has the built-in set. See docs/icons.md.
 
 const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
 const Ui = core.Ui;
 
-/// A code point in the theme's icon font (`Theme.icon`).
-pub const Icon = u21;
+pub const Icon = struct {
+    /// SVG text. It must outlive every Ui that draws it (`@embedFile` or other static
+    /// text): it is parsed once per Ui and cached by its address.
+    svg: []const u8,
 
-/// Common glyphs of Segoe MDL2 Assets.
+    /// An icon from SVG text, e.g. `Icon.fromSvg(@embedFile("icons/sync.svg"))`.
+    pub fn fromSvg(svg: []const u8) Icon {
+        return .{ .svg = svg };
+    }
+
+    pub fn eql(a: ?Icon, b: ?Icon) bool {
+        if (a == null or b == null) return a == null and b == null;
+        return a.?.svg.ptr == b.?.svg.ptr and a.?.svg.len == b.?.svg.len;
+    }
+
+    /// Draws the icon `size` DIPs square, centred in `rect`.
+    pub fn draw(self: Icon, ui: *Ui, c: *gfx.Canvas, size: f32, rect: gfx.Rect, color: gfx.Color) void {
+        const box: gfx.Rect = .{ .x = rect.x + (rect.w - size) / 2, .y = rect.y + (rect.h - size) / 2, .w = size, .h = size };
+        ui.drawVector(c, self.svg, box, color);
+    }
+};
+
+fn builtin(comptime name: []const u8) Icon {
+    return .fromSvg(@embedFile("icons/" ++ name ++ ".svg"));
+}
+
+/// The built-in icons: 16-unit drawings with 1-unit strokes, sharp at 16 DIPs.
 pub const icons = struct {
-    pub const up: Icon = 0xE74A;
-    pub const back: Icon = 0xE72B;
-    pub const forward: Icon = 0xE72A;
-    pub const refresh: Icon = 0xE72C;
-    pub const search: Icon = 0xE721;
-    pub const filter: Icon = 0xE71C;
-    pub const clear: Icon = 0xE711;
-    pub const add: Icon = 0xE710;
-    pub const remove: Icon = 0xE738;
-    pub const folder: Icon = 0xF12B;
-    pub const folder_open: Icon = 0xED25;
-    pub const page: Icon = 0xE7C3;
-    pub const picture: Icon = 0xEB9F;
-    pub const settings: Icon = 0xE713;
-    pub const zoom_in: Icon = 0xE8A3;
-    pub const zoom_out: Icon = 0xE71F;
-    pub const fit: Icon = 0xE9A6;
+    pub const up = builtin("up");
+    pub const back = builtin("back");
+    pub const forward = builtin("forward");
+    pub const refresh = builtin("refresh");
+    pub const search = builtin("search");
+    pub const filter = builtin("filter");
+    pub const clear = builtin("clear");
+    pub const close = builtin("close");
+    pub const add = builtin("add");
+    pub const remove = builtin("remove");
+    pub const folder = builtin("folder");
+    pub const folder_open = builtin("folder-open");
+    pub const page = builtin("page");
+    pub const new = builtin("new");
+    pub const open = builtin("open");
+    pub const save = builtin("save");
+    pub const picture = builtin("picture");
+    pub const settings = builtin("settings");
+    pub const zoom_in = builtin("zoom-in");
+    pub const zoom_out = builtin("zoom-out");
+    pub const fit = builtin("fit");
+    pub const cut = builtin("cut");
+    pub const copy = builtin("copy");
+    pub const paste = builtin("paste");
+    pub const undo = builtin("undo");
+    pub const redo = builtin("redo");
+    pub const delete = builtin("delete");
+    pub const edit = builtin("edit");
+    pub const help = builtin("help");
+    pub const info = builtin("info");
+    pub const warning = builtin("warning");
+    pub const @"error" = builtin("error");
+    pub const check = builtin("check");
+    pub const home = builtin("home");
+    pub const more = builtin("more");
+    pub const menu = builtin("menu");
+    pub const star = builtin("star");
 };
 
-/// The icon font at `size` DIPs.
-pub fn style(theme: *const core.Theme, size: f32) gfx.TextStyle {
-    var s = theme.icon;
-    s.size = size;
-    return s;
+test "every built-in icon parses and has something to draw" {
+    inline for (comptime std.meta.declarations(icons)) |name| {
+        const ic: Icon = @field(icons, name);
+        var v = gfx.Vector.parse(std.testing.allocator, ic.svg) catch |e| {
+            std.debug.print("icon {s}: {t}\n", .{ name, e });
+            return e;
+        };
+        defer v.deinit();
+        try std.testing.expect(v.shapes.len > 0);
+        try std.testing.expectEqual(@as(f32, 16), v.view.w);
+    }
 }
 
-/// UTF-8 for `icon`.
-pub fn encode(icon: Icon, buf: *[4]u8) []const u8 {
-    const n = std.unicode.utf8Encode(icon, buf) catch return "";
-    return buf[0..n];
+test "the settings icon drops its detail at 16 pixels" {
+    var v = try gfx.Vector.parse(std.testing.allocator, icons.settings.svg);
+    defer v.deinit();
+    var shown16: usize = 0;
+    var shown32: usize = 0;
+    for (v.shapes) |s| {
+        if (v.resolve(s, 16) != null) shown16 += 1;
+        if (v.resolve(s, 32) != null) shown32 += 1;
+    }
+    try std.testing.expectEqual(shown32 - 1, shown16);
 }
-
-/// A laid-out glyph, kept until the icon or its size changes.
-pub const Glyph = struct {
-    cache: core.TextCache = .{},
-    icon: Icon = 0,
-
-    pub fn get(self: *Glyph, ui: *Ui, icon: Icon, size: f32) ?*gfx.TextLayout {
-        if (icon != self.icon) {
-            self.cache.drop();
-            self.icon = icon;
-        }
-        var buf: [4]u8 = undefined;
-        return self.cache.get(ui, encode(icon, &buf), style(&ui.theme, size), .{});
-    }
-
-    /// Draws the glyph centred in `rect`.
-    pub fn draw(self: *Glyph, ui: *Ui, c: *gfx.Canvas, icon: Icon, size: f32, rect: gfx.Rect, color: gfx.Color) void {
-        const l = self.get(ui, icon, size) orelse return;
-        const s = l.size();
-        c.drawText(l, .{ .x = rect.x + (rect.w - s.w) / 2, .y = rect.y + (rect.h - s.h) / 2 }, color);
-    }
-
-    pub fn drop(self: *Glyph) void {
-        self.cache.drop();
-    }
-};

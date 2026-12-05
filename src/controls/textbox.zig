@@ -33,13 +33,11 @@ pub const TextBox = struct {
     vbar: ?*ScrollBar = null,
     /// Room kept free on the right for a button drawn over the field (combo boxes).
     trailing: f32 = 0,
-    /// A glyph drawn before the text (a search or filter field).
+    /// An icon drawn before the text (a search or filter field).
     icon: ?icon_mod.Icon = null,
     /// A clear button (×) shows at the end while there is text.
     clearable: bool = false,
     clear_hot: bool = false,
-    glyph: icon_mod.Glyph = .{},
-    clear_glyph: icon_mod.Glyph = .{},
 
     /// The text with the IME composition spliced in at the caret: what gets drawn.
     display: std.ArrayList(u8) = .empty,
@@ -89,7 +87,7 @@ pub const TextBox = struct {
         password: bool = false,
         /// Disabled fields are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
-        /// Single-line only: a glyph before the text (see `icons`), e.g. `icons.filter`.
+        /// Single-line only: an icon before the text (see `icons`), e.g. `icons.filter`.
         icon: ?icon_mod.Icon = null,
         /// Single-line only: a clear button (×) at the end while there is text. Clicking it
         /// empties the field as `clear` does.
@@ -428,8 +426,6 @@ pub const TextBox = struct {
         const gpa = w.gpa;
         self.cache.drop();
         self.hint_cache.drop();
-        self.glyph.drop();
-        self.clear_glyph.drop();
         self.display.deinit(gpa);
         self.comp.deinit(gpa);
         self.edit.deinit();
@@ -476,11 +472,11 @@ pub const TextBox = struct {
         c.fillRect(.{ .x = t.radius / 2, .y = b.h - thick, .w = b.w - t.radius, .h = thick }, edge);
 
         if (self.icon) |ic| {
-            self.glyph.draw(ui, c, ic, t.icon.size, .{ .x = pad_x - 4, .y = 0, .w = icon_w, .h = b.h }, if (enabled) t.text_muted else t.text_disabled);
+            ic.draw(ui, c, t.icon_size, .{ .x = pad_x - 4, .y = 0, .w = icon_w, .h = b.h }, if (enabled) t.text_muted else t.text_disabled);
         }
         if (self.clearRect()) |cr| {
             if (self.clear_hot) c.fillRoundRect(cr, t.radius, t.subtle_hover);
-            self.clear_glyph.draw(ui, c, icon_mod.icons.clear, t.icon.size - 4, cr, t.text_muted);
+            icon_mod.icons.clear.draw(ui, c, t.icon_size, cr, t.text_muted);
         }
 
         const a = self.textArea(ui);

@@ -83,6 +83,10 @@ pub const Ui = struct {
     /// Widgets that assistive technology has asked about, by accessibility id.
     a11y_ids: std.AutoHashMapUnmanaged(u32, *Widget) = .empty,
     next_a11y_id: u32 = 0,
+    /// Parsed icons by the address of their SVG text (null: it didn't parse).
+    vectors: std.AutoHashMapUnmanaged(usize, ?*gfx.Vector) = .empty,
+    /// Reused while drawing icons.
+    vector_path: ?gfx.Path = null,
 
     const max_depth = 128;
     const tip_timer: usize = std.math.maxInt(usize);
@@ -143,6 +147,13 @@ pub const Ui = struct {
         }
         if (self.root) |r| r.destroy();
         self.a11y_ids.deinit(self.gpa);
+        var vi = self.vectors.valueIterator();
+        while (vi.next()) |v| if (v.*) |vec| {
+            vec.deinit();
+            self.gpa.destroy(vec);
+        };
+        self.vectors.deinit(self.gpa);
+        if (self.vector_path) |*vp| vp.deinit();
         self.timers.deinit(self.gpa);
         self.posted.deinit(self.gpa);
         self.gpa.destroy(self);
@@ -159,6 +170,29 @@ pub const Ui = struct {
 
     pub fn show(self: *Ui) void {
         if (self.window) |w| w.show();
+    }
+
+    /// `svg` parsed (see `gfx.Vector`), once per Ui; null if it isn't a usable SVG. Keyed
+    /// by the text's address, so `svg` must outlive the Ui (embedded or static text).
+    pub fn vector(self: *Ui, svg: []const u8) ?*const gfx.Vector {
+        const gop = self.vectors.getOrPut(self.gpa, @intFromPtr(svg.ptr)) catch return null;
+        if (gop.found_existing) return gop.value_ptr.*;
+        gop.value_ptr.* = null;
+        const v = self.gpa.create(gfx.Vector) catch return null;
+        v.* = gfx.Vector.parse(self.gpa, svg) catch |e| {
+            self.gpa.destroy(v);
+            std.log.scoped(.lattice).warn("icon SVG not drawn: {t}", .{e});
+            return null;
+        };
+        gop.value_ptr.* = v;
+        return v;
+    }
+
+    /// Draws `svg` (see `vector`) fitted and centred in `rect`, in `color`.
+    pub fn drawVector(self: *Ui, c: *gfx.Canvas, svg: []const u8, rect: Rect, color: gfx.Color) void {
+        const v = self.vector(svg) orelse return;
+        if (self.vector_path == null) self.vector_path = gfx.Path.init(self.gpa);
+        v.draw(c, &self.vector_path.?, rect, color);
     }
 
     pub fn textSystem(self: *Ui) *gfx.TextSystem {

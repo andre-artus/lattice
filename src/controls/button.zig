@@ -18,7 +18,6 @@ pub const Button = struct {
     press: Press = .{},
     cache: core.TextCache = .{},
     icon: ?Icon,
-    glyph: icon_mod.Glyph = .{},
 
     pub const Variant = enum {
         standard,
@@ -31,7 +30,7 @@ pub const Button = struct {
     pub const Options = struct {
         /// "&" marks the access key.
         text: []const u8 = "",
-        /// A glyph before the text (see `icons`); with no text, a square icon button. Give
+        /// An icon before the text (see `icons`); with no text, a square icon button. Give
         /// an icon-only button a tooltip (`widget().setTooltip`), which is also its
         /// accessible name.
         icon: ?Icon = null,
@@ -92,9 +91,8 @@ pub const Button = struct {
 
     /// Replaces the icon (null: none).
     pub fn setIcon(self: *Button, icon: ?Icon) void {
-        if (std.meta.eql(icon, self.icon)) return;
+        if (Icon.eql(icon, self.icon)) return;
         self.icon = icon;
-        self.glyph.drop();
         self.base.invalidateLayout();
     }
 
@@ -113,7 +111,6 @@ pub const Button = struct {
     fn destroy(w: *Widget) void {
         const self = w.as(Button);
         self.cache.drop();
-        self.glyph.drop();
         self.caption.deinit(w.gpa);
         w.gpa.destroy(self);
     }
@@ -123,7 +120,7 @@ pub const Button = struct {
         const t = ui.theme;
         if (self.caption.text.len == 0 and self.icon != null) return .{ .w = t.control_height, .h = t.control_height };
         const ts = if (self.cache.get(ui, self.caption.text, style(&t), .{})) |l| l.size() else gfx.Size{};
-        const lead: f32 = if (self.icon != null) t.icon.size + icon_gap else 0;
+        const lead: f32 = if (self.icon != null) t.icon_size + icon_gap else 0;
         return .{
             .w = @max(ts.w + lead + 2 * t.control_padding_x, if (self.icon != null) t.control_height else 72),
             .h = @max(ts.h + 10, t.control_height),
@@ -163,10 +160,10 @@ pub const Button = struct {
         const ts = if (layout) |l| l.size() else gfx.Size{};
         var x = content.x + (content.w - ts.w) / 2;
         if (self.icon) |ic| {
-            const isz = t.icon.size;
+            const isz = t.icon_size;
             const total = if (layout != null) isz + icon_gap + ts.w else isz;
             const ix = content.x + (content.w - total) / 2;
-            self.glyph.draw(ctx.ui, c, ic, isz, .{ .x = ix, .y = content.y, .w = isz, .h = content.h }, fg);
+            ic.draw(ctx.ui, c, isz, .{ .x = ix, .y = content.y, .w = isz, .h = content.h }, fg);
             x = ix + isz + icon_gap;
         }
         if (layout) |l| ctx.accessText(l, .{ .x = x, .y = content.y + (content.h - ts.h) / 2 }, fg, &self.caption);

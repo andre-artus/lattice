@@ -25,9 +25,9 @@ pub const TreeNode = struct {
     lazy: bool = false,
     /// For the application (an id, an index).
     tag: usize = 0,
-    /// A glyph before the text (see `icons`), e.g. `icons.folder`.
+    /// An icon before the text (see `icons`), e.g. `icons.folder`.
     icon: ?icon_mod.Icon = null,
-    /// The glyph while expanded (null: `icon`), e.g. `icons.folder_open`.
+    /// The icon while expanded (null: `icon`), e.g. `icons.folder_open`.
     icon_open: ?icon_mod.Icon = null,
 
     /// The glyph to draw now.
@@ -371,13 +371,7 @@ pub const TreeView = struct {
             if (node.hasChildren()) drawChevron(c, .{ .x = cx + chevron_w / 2, .y = y + rh / 2 }, node.expanded, if (enabled) t.text_muted else t.text_disabled);
             var tx = cx + chevron_w + 4;
             if (node.currentIcon()) |ic| {
-                var buf: [4]u8 = undefined;
-                var gl = gfx.TextLayout.init(ctx.ui.textSystem(), icon_mod.encode(ic, &buf), icon_mod.style(t, t.icon.size), .{}) catch null;
-                if (gl) |*g| {
-                    defer g.deinit();
-                    const gs = g.size();
-                    c.drawText(g, .{ .x = tx + (icon_w - gs.w) / 2, .y = y + (rh - gs.h) / 2 }, if (enabled) t.text_muted else t.text_disabled);
-                }
+                ic.draw(ctx.ui, c, t.icon_size, .{ .x = tx, .y = y, .w = icon_w, .h = rh }, if (enabled) t.text_muted else t.text_disabled);
                 tx += icon_w + 4;
             }
             var layout = gfx.TextLayout.init(ctx.ui.textSystem(), node.text, t.body, .{ .max_width = @max(0, row.right() - tx - 8), .ellipsis = true }) catch continue;

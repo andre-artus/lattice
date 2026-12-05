@@ -6,6 +6,7 @@
 const std = @import("std");
 const platform = @import("../platform/root.zig");
 const core = @import("../core/root.zig");
+const gfx = @import("../gfx/root.zig");
 const controls = @import("root.zig");
 const Ui = core.Ui;
 const Widget = core.Widget;
@@ -56,6 +57,20 @@ const Fixture = struct {
     fn typeText(self: *Fixture, s: []const u8) void {
         var it: std.unicode.Utf8Iterator = .{ .bytes = s, .i = 0 };
         while (it.nextCodepoint()) |cp| self.window().inject(.{ .text = cp });
+    }
+    /// Paths (icons) painted wholly inside `r`.
+    fn pathsIn(self: *Fixture, r: gfx.Rect) usize {
+        self.window().paint() catch return 0;
+        var n: usize = 0;
+        for (self.window().last_frame.items) |cmd| {
+            const b = switch (cmd) {
+                .fill_path => |p| p.bounds,
+                .stroke_path => |p| p.bounds,
+                else => continue,
+            };
+            if (b.x >= r.x and b.y >= r.y and b.right() <= r.right() and b.bottom() <= r.bottom()) n += 1;
+        }
+        return n;
     }
     fn paintHas(self: *Fixture, s: []const u8) bool {
         self.window().paint() catch return false;
@@ -444,9 +459,9 @@ test "icons: a text box's icon and clear button, an icon-only button, tree node 
     var log: Log = .{};
     const tb = try TextBox.create(gpa, .{ .text = "logo", .icon = controls.icons.filter, .clearable = true, .on_change = .of(Log, &log, Log.onChange) });
     f.ui.setRoot(tb.widget()); // fills the window
-    var buf: [4]u8 = undefined;
-    try expect(f.paintHas(controls.icon.encode(controls.icons.filter, &buf)));
-    try expect(f.paintHas(controls.icon.encode(controls.icons.clear, &buf)));
+    // The filter icon at the left, the clear button's × at the right.
+    try expect(f.pathsIn(.{ .x = 0, .y = 0, .w = 36, .h = 200 }) > 0);
+    try expect(f.pathsIn(.{ .x = 360, .y = 0, .w = 40, .h = 200 }) > 0);
     // The text starts after the icon: x = 11 + 24.
     f.click(35 + 7 * 2 + 1, 100);
     try expectEqual(2, tb.edit.caret);
@@ -454,7 +469,7 @@ test "icons: a text box's icon and clear button, an icon-only button, tree node 
     f.click(380, 100);
     try expectEqualStrings("", tb.text());
     try expectEqual(1, log.changes);
-    try expect(!f.paintHas(controls.icon.encode(controls.icons.clear, &buf)));
+    try expectEqual(0, f.pathsIn(.{ .x = 360, .y = 0, .w = 40, .h = 200 }));
     tb.undo();
     try expectEqualStrings("logo", tb.text());
     tb.clear();
@@ -473,8 +488,11 @@ test "icons: a text box's icon and clear button, an icon-only button, tree node 
     n.icon = controls.icons.folder;
     n.icon_open = controls.icons.folder_open;
     _ = try tree.add(n, "sub");
-    try expectEqual(@as(?controls.Icon, controls.icons.folder), n.currentIcon());
+    const all: gfx.Rect = .{ .w = 400, .h = 200 };
+    try expect(controls.Icon.eql(controls.icons.folder, n.currentIcon()));
+    // At 16 px the closed folder is one outline (its detail line is for larger sizes).
+    try expectEqual(1, f.pathsIn(all));
     n.expanded = true;
-    try expectEqual(@as(?controls.Icon, controls.icons.folder_open), n.currentIcon());
-    try expect(f.paintHas(controls.icon.encode(controls.icons.folder_open, &buf)));
+    try expect(controls.Icon.eql(controls.icons.folder_open, n.currentIcon()));
+    try expectEqual(2, f.pathsIn(all));
 }

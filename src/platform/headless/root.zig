@@ -415,8 +415,9 @@ pub const Canvas = struct {
         fill_ellipse: struct { rect: Rect, color: Color },
         stroke_ellipse: struct { rect: Rect, color: Color, width: f32 },
         line: struct { a: Point, b: Point, color: Color, stroke: Stroke },
-        fill_path: struct { cmds: usize, color: Color },
-        stroke_path: struct { cmds: usize, color: Color, stroke: Stroke },
+        /// `bounds`: the points' bounding box (window coordinates, control points included).
+        fill_path: struct { cmds: usize, color: Color, bounds: Rect },
+        stroke_path: struct { cmds: usize, color: Color, stroke: Stroke, bounds: Rect },
         push_clip: Rect,
         pop_clip,
         /// The text is copied (owned by the command).
@@ -512,15 +513,33 @@ pub const Canvas = struct {
     }
     pub fn fillPath(self: *Canvas, path: *Path, c: Color) void {
         const cmds = path.finish() catch return self.markFailed();
-        self.record(.{ .fill_path = .{ .cmds = cmds.len, .color = c } });
+        self.record(.{ .fill_path = .{ .cmds = cmds.len, .color = c, .bounds = self.at(pathBounds(cmds)) } });
     }
     pub fn strokePath(self: *Canvas, path: *Path, c: Color, stroke: Stroke) void {
         const cmds = path.finish() catch return self.markFailed();
-        self.record(.{ .stroke_path = .{ .cmds = cmds.len, .color = c, .stroke = stroke } });
+        self.record(.{ .stroke_path = .{ .cmds = cmds.len, .color = c, .stroke = stroke, .bounds = self.at(pathBounds(cmds)) } });
     }
     pub fn drawText(self: *Canvas, layout: *const TextLayout, origin: Point, c: Color) void {
         const copy = self.gpa.dupe(u8, layout.text) catch return self.markFailed();
         self.record(.{ .text = .{ .text = copy, .origin = self.atP(origin), .color = c } });
+    }
+    fn pathBounds(cmds: []const Path.Cmd) Rect {
+        var lo: Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
+        var hi: Point = .{ .x = -std.math.inf(f32), .y = -std.math.inf(f32) };
+        for (cmds) |c| {
+            const pts: [3]?Point = switch (c) {
+                .move, .line => |p| .{ p, null, null },
+                .quad => |q| .{ q.c, q.p, null },
+                .cubic => |q| .{ q.c1, q.c2, q.p },
+                .end => .{ null, null, null },
+            };
+            for (pts) |op| if (op) |p| {
+                lo = .{ .x = @min(lo.x, p.x), .y = @min(lo.y, p.y) };
+                hi = .{ .x = @max(hi.x, p.x), .y = @max(hi.y, p.y) };
+            };
+        }
+        if (lo.x > hi.x) return .{};
+        return Rect.fromPoints(lo, hi);
     }
     fn markFailed(self: *Canvas) void {
         self.failed = true;
