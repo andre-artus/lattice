@@ -301,6 +301,8 @@ test "list box: virtualized painting, selection, keyboard, type-ahead" {
     };
     try expect(texts >= 5 and texts <= 7);
 
+    try expectEqual(@as(?usize, 1), list.itemAt(.{ .x = 50, .y = 4 + 32 + 10 }));
+    try expectEqual(@as(?usize, null), list.itemAt(.{ .x = 50, .y = 1 })); // padding
     f.click(50, 4 + 32 * 2 + 10); // row 2
     try expectEqual(2, list.selectedIndex().?);
     try expect(list.base.flags.focused);

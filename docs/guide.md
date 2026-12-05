@@ -518,7 +518,8 @@ Other ListBox settings:
 
 - **Options:** `multiple` (Ctrl- and Shift-click), `selected`, `visible_rows` (preferred
   height), `on_select`, and `on_activate` (Enter or a double click).
-- **Methods:** `selectedIndex`, `isSelected(i)`, `setSelectedIndex`, `ensureVisible`.
+- **Methods:** `selectedIndex`, `isSelected(i)`, `setSelectedIndex`, `ensureVisible`, and
+  `itemAt(point)` (the row under a point, for a right-click menu).
 
 `ComboBox` drops down a list below a field:
 

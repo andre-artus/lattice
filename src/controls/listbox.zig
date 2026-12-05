@@ -348,6 +348,12 @@ pub const ListBox = struct {
         return self.viewRect().h;
     }
 
+    /// The item at `p` (window coordinates), or null over padding or past the last item:
+    /// for a right-click menu or a tooltip over a row.
+    pub fn itemAt(self: *const ListBox, p: gfx.Point) ?usize {
+        return self.rowAt(p);
+    }
+
     fn rowAt(self: *const ListBox, p: gfx.Point) ?usize {
         const v = self.viewRect();
         if (p.y < v.y or p.y >= v.bottom() or p.x < v.x or p.x >= v.right()) return null;
