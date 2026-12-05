@@ -74,6 +74,11 @@ pub const icons = struct {
     pub const more = builtin("more");
     pub const menu = builtin("menu");
     pub const star = builtin("star");
+    pub const expand_all = builtin("expand-all");
+    pub const collapse_all = builtin("collapse-all");
+    pub const sidebar = builtin("sidebar");
+    pub const history = builtin("history");
+    pub const contents = builtin("contents");
 };
 
 test "every built-in icon parses and has something to draw" {
