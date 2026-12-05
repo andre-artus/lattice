@@ -11,6 +11,11 @@
 //! `load` reads, parses and builds the file on a worker thread; the current picture stays
 //! until the new one is ready (or "Loading…" shows if there is none), and a newer `load`
 //! supersedes one still running. `on_load` reports the outcome.
+//!
+//! qwire draws what it can and reports every problem (malformed XML, unsupported
+//! features, missing fonts, ...) as a diagnostic. The view keeps those of the picture it
+//! shows, `diagnostics()`, and runs `on_diagnostics` when they change, so the app can show
+//! them; the view itself never hides or drops them.
 
 const std = @import("std");
 const lt = @import("lattice");
@@ -41,6 +46,14 @@ pub const SvgView = struct {
     drag_from: ?lt.Point = null,
     /// Why the last load failed (owned), shown in the view.
     failure: ?[]u8 = null,
+    /// The error behind `failure`.
+    failure_error: ?anyerror = null,
+    /// What qwire reported while parsing the picture shown (or the one that failed).
+    parse_diags: qsvg.Diagnostics,
+    /// What qwire reported building the drawing shown (rebuilt with the theme).
+    build_diags: qsvg.Diagnostics,
+    /// `parse_diags` or `build_diags` changed.
+    on_diagnostics: lt.Callback(*SvgView),
     /// Shown while there is no picture.
     placeholder: []const u8,
     on_zoom: lt.Callback(*SvgView),
@@ -58,6 +71,9 @@ pub const SvgView = struct {
         placeholder: []const u8 = "",
         /// The zoom or pan changed.
         on_zoom: lt.Callback(*SvgView) = .none,
+        /// The diagnostics changed (a load finished or failed, the picture was rebuilt for
+        /// a new theme, or it was cleared); read them with `diagnostics()`.
+        on_diagnostics: lt.Callback(*SvgView) = .none,
         /// A `load` finished: the picture is showing, or `failure` says why not.
         on_load: lt.Callback(*SvgView) = .none,
         /// For posting load results to the UI thread; null uses the Ui's once the view
@@ -109,6 +125,9 @@ pub const SvgView = struct {
             .placeholder = opts.placeholder,
             .on_zoom = opts.on_zoom,
             .on_load = opts.on_load,
+            .on_diagnostics = opts.on_diagnostics,
+            .parse_diags = .init(gpa),
+            .build_diags = .init(gpa),
             .platform = opts.platform,
             .keys = opts.keys,
         };
@@ -136,7 +155,7 @@ pub const SvgView = struct {
         // The worker gets its own copy: setTheme may free ours while it builds.
         var theme = try OwnedTheme.init(gpa, self.currentTheme(dark));
         errdefer theme.deinit();
-        job.* = .{ .gpa = gpa, .platform = platform, .view = self, .io = io, .ctx = self.ctx, .path = owned, .theme = theme, .dark = dark, .gen = self.host_gen };
+        job.* = .{ .gpa = gpa, .platform = platform, .view = self, .io = io, .ctx = self.ctx, .path = owned, .theme = theme, .dark = dark, .gen = self.host_gen, .parse_diags = .init(gpa), .build_diags = .init(gpa) };
         job.thread = try std.Thread.spawn(.{}, Load.run, .{job});
         self.loads.appendAssumeCapacity(job);
         self.current = job;
@@ -152,13 +171,17 @@ pub const SvgView = struct {
     pub fn setBytes(self: *SvgView, bytes: []const u8) !void {
         const gpa = self.base.gpa;
         self.supersede();
-        var doc = qsvg.Document.parse(gpa, bytes, .{}) catch |e| {
+        var diags: qsvg.Diagnostics = .init(gpa);
+        var doc = qsvg.Document.parse(gpa, bytes, .{ .diagnostics = &diags }) catch |e| {
             self.fail(e);
+            self.takeParseDiags(&diags);
+            self.on_diagnostics.call(self);
             return e;
         };
         errdefer doc.deinit();
         self.clear();
         self.doc = doc;
+        self.takeParseDiags(&diags);
         self.rebuild() catch |e| {
             self.fail(e);
             return e;
@@ -182,6 +205,7 @@ pub const SvgView = struct {
         self.current = null;
         if (job.failure) |e| {
             self.fail(e);
+            self.takeParseDiags(&job.parse_diags);
         } else {
             self.clearPicture();
             self.doc = job.doc;
@@ -190,6 +214,8 @@ pub const SvgView = struct {
             job.drawing = null;
             self.built_dark = job.dark;
             self.built_gen = job.gen;
+            self.takeParseDiags(&job.parse_diags);
+            std.mem.swap(qsvg.Diagnostics, &self.build_diags, &job.build_diags);
             // The theme changed while it was loading.
             if (self.stale()) self.rebuild() catch {};
             self.resetView();
@@ -197,6 +223,7 @@ pub const SvgView = struct {
         job.destroy();
         self.base.invalidateLayout();
         self.on_load.call(self);
+        self.on_diagnostics.call(self);
     }
 
     /// Shows nothing (the placeholder) and stops a running load.
@@ -212,9 +239,46 @@ pub const SvgView = struct {
         self.doc = null;
         if (self.failure) |f| self.base.gpa.free(f);
         self.failure = null;
+        self.failure_error = null;
+        const had = self.parse_diags.count() + self.build_diags.count() + self.parse_diags.dropped + self.build_diags.dropped > 0;
+        self.parse_diags.clear();
+        self.build_diags.clear();
         self.resetView();
         self.base.invalidate();
+        if (had) self.on_diagnostics.call(self);
     }
+
+    /// Moves `diags` into `parse_diags` (and frees `diags`'s old contents).
+    fn takeParseDiags(self: *SvgView, diags: *qsvg.Diagnostics) void {
+        std.mem.swap(qsvg.Diagnostics, &self.parse_diags, diags);
+        diags.deinit();
+        diags.* = .init(self.base.gpa);
+    }
+
+    /// What qwire reported for the picture shown: parse problems first, then those of the
+    /// latest build. Valid until the next load, rebuild or clear.
+    pub fn diagnostics(self: *const SvgView) Diagnostics {
+        return .{
+            .parse = self.parse_diags.items.items,
+            .build = self.build_diags.items.items,
+            .dropped = self.parse_diags.dropped + self.build_diags.dropped,
+        };
+    }
+
+    pub const Diagnostics = struct {
+        parse: []const qsvg.Diagnostic,
+        build: []const qsvg.Diagnostic,
+        /// Reports qwire didn't keep (over its limit).
+        dropped: u32,
+
+        pub fn len(d: Diagnostics) usize {
+            return d.parse.len + d.build.len;
+        }
+
+        pub fn at(d: Diagnostics, i: usize) qsvg.Diagnostic {
+            return if (i < d.parse.len) d.parse[i] else d.build[i - d.parse.len];
+        }
+    };
 
     /// Back to the fitted picture.
     pub fn resetView(self: *SvgView) void {
@@ -323,17 +387,23 @@ pub const SvgView = struct {
     fn rebuild(self: *SvgView) !void {
         const doc = &(self.doc orelse return);
         const dark = self.isDark();
-        const d = try doc.build(self.base.gpa, self.ctx, .{ .theme = self.currentTheme(dark), .viewport = doc.intrinsicSize() });
+        var diags: qsvg.Diagnostics = .init(self.base.gpa);
+        errdefer diags.deinit();
+        const d = try doc.build(self.base.gpa, self.ctx, .{ .theme = self.currentTheme(dark), .viewport = doc.intrinsicSize(), .diagnostics = &diags });
         if (self.drawing) |*old| old.deinit();
         self.drawing = d;
         self.built_dark = dark;
         self.built_gen = self.host_gen;
+        self.build_diags.deinit();
+        self.build_diags = diags;
         self.base.invalidate();
+        self.on_diagnostics.call(self);
     }
 
     fn fail(self: *SvgView, e: anyerror) void {
         self.clearPicture();
-        self.failure = std.fmt.allocPrint(self.base.gpa, "Can't show this file: {s}", .{@errorName(e)}) catch null;
+        self.failure = std.fmt.allocPrint(self.base.gpa, "Can't show this file: {s}", .{describeError(e)}) catch null;
+        self.failure_error = e;
         self.base.invalidate();
     }
 
@@ -344,6 +414,7 @@ pub const SvgView = struct {
         const gpa = w.gpa;
         self.on_zoom = .none;
         self.on_load = .none;
+        self.on_diagnostics = .none;
         self.clear();
         // Workers use the context (perhaps ours): wait for them. Each has posted its
         // finish task by now; it frees the load when it runs, so run it now.
@@ -362,6 +433,8 @@ pub const SvgView = struct {
         self.loads.deinit(gpa);
         if (platform) |p| p.runPostedTasks();
         if (self.host) |*h| h.deinit();
+        self.parse_diags.deinit();
+        self.build_diags.deinit();
         if (self.owns_ctx) {
             self.ctx.deinit();
             gpa.destroy(self.ctx);
@@ -506,6 +579,8 @@ const Load = struct {
     doc: ?qsvg.Document = null,
     drawing: ?qsvg.Drawing = null,
     failure: ?anyerror = null,
+    parse_diags: qsvg.Diagnostics,
+    build_diags: qsvg.Diagnostics,
 
     fn run(job: *Load) void {
         const com = qwin.base.CoInitializeEx(null, qwin.base.COINIT_MULTITHREADED); // WIC, for <image>
@@ -522,10 +597,10 @@ const Load = struct {
         const bytes = try std.Io.Dir.cwd().readFileAlloc(job.io, job.path, job.gpa, .limited(64 << 20));
         defer job.gpa.free(bytes);
         if (job.cancel.load(.acquire)) return error.Canceled;
-        var doc = try qsvg.Document.parse(job.gpa, bytes, .{});
+        var doc = try qsvg.Document.parse(job.gpa, bytes, .{ .diagnostics = &job.parse_diags });
         errdefer doc.deinit();
         if (job.cancel.load(.acquire)) return error.Canceled;
-        job.drawing = try doc.build(job.gpa, job.ctx, .{ .theme = job.theme.theme, .viewport = doc.intrinsicSize(), .cancel = &job.cancel });
+        job.drawing = try doc.build(job.gpa, job.ctx, .{ .theme = job.theme.theme, .viewport = doc.intrinsicSize(), .cancel = &job.cancel, .diagnostics = &job.build_diags });
         job.doc = doc;
     }
 
@@ -540,7 +615,23 @@ const Load = struct {
         if (job.drawing) |*d| d.deinit();
         if (job.doc) |*d| d.deinit();
         job.theme.deinit();
+        job.parse_diags.deinit();
+        job.build_diags.deinit();
         job.gpa.free(job.path);
         job.gpa.destroy(job);
     }
 };
+
+/// A failed load's error in words, for the view and for apps.
+pub fn describeError(e: anyerror) []const u8 {
+    return switch (e) {
+        error.InvalidSvg => "not an SVG document (no <svg> root, or not XML at all)",
+        error.LimitExceeded => "too large or too complex to draw (a qwire limit was reached)",
+        error.FileNotFound => "the file doesn't exist (any more)",
+        error.AccessDenied, error.PermissionDenied => "access to the file was denied",
+        error.FileTooBig, error.StreamTooLong => "the file is larger than 64 MB",
+        error.IsDir => "that is a folder, not a file",
+        error.OutOfMemory => "out of memory",
+        else => @errorName(e),
+    };
+}

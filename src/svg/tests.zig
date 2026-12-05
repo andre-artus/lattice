@@ -22,6 +22,9 @@ const costly =
     \\<circle cx='50' cy='50' r='40' fill='orange' filter='url(#b)'/></svg>
 ;
 
+/// Malformed XML: qwire draws the rect and reports where it stopped.
+const truncated = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10'/>\n<rect";
+
 const Files = struct {
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -32,6 +35,7 @@ const Files = struct {
         try tmp.dir.writeFile(io, .{ .sub_path = "plain.svg", .data = plain });
         try tmp.dir.writeFile(io, .{ .sub_path = "costly.svg", .data = costly });
         try tmp.dir.writeFile(io, .{ .sub_path = "broken.svg", .data = "this is not svg" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "truncated.svg", .data = truncated });
         return .{ .tmp = tmp, .root = try tmp.dir.realPathFileAlloc(io, ".", gpa) };
     }
     fn deinit(self: *Files) void {
@@ -387,7 +391,43 @@ test "svg view loads on a worker; a newer load wins; failures say why" {
     try view.load(io, files.path(&b1, "missing.svg"));
     try pumpUntil(&platform, &loads, Loads.atLeastOne);
     try expect(view.pictureSize() == null);
-    try expect(std.mem.indexOf(u8, view.failure.?, "FileNotFound") != null);
+    try expect(std.mem.indexOf(u8, view.failure.?, "doesn't exist") != null);
+    try expectEqual(error.FileNotFound, view.failure_error.?);
+
+    // Malformed XML still draws, and the problem is kept for the app.
+    loads.n = 0;
+    try view.load(io, files.path(&b1, "truncated.svg"));
+    try pumpUntil(&platform, &loads, Loads.atLeastOne);
+    try expect(view.pictureSize() != null);
+    const d = view.diagnostics();
+    try expect(d.len() >= 1);
+    try expect(.syntax == d.at(0).kind);
+
+    // Not SVG at all: a failure in words, and whatever qwire reported.
+    loads.n = 0;
+    try view.load(io, files.path(&b1, "broken.svg"));
+    try pumpUntil(&platform, &loads, Loads.atLeastOne);
+    try expectEqual(error.InvalidSvg, view.failure_error.?);
+    try expect(std.mem.indexOf(u8, view.failure.?, "not an SVG") != null);
+}
+
+test "svg view: diagnostics from setBytes and rebuilds, reported and cleared" {
+    if (lt.platform.backend != .win32) return error.SkipZigTest;
+    var loads: Loads = .{};
+    const view = try SvgView.create(gpa, .{ .on_diagnostics = .of(Loads, &loads, Loads.on) });
+    defer view.base.destroy();
+    try view.setBytes(truncated);
+    try expect(view.diagnostics().len() >= 1);
+    try expect(.syntax == view.diagnostics().at(0).kind);
+    const parse_n = view.diagnostics().parse.len;
+    // A rebuild for a new theme keeps the parse reports.
+    try view.setTheme(.{ .color_scheme = .dark });
+    try expectEqual(parse_n, view.diagnostics().parse.len);
+    try expect(loads.n >= 1);
+    loads.n = 0;
+    view.clear();
+    try expectEqual(@as(usize, 0), view.diagnostics().len());
+    try expectEqual(@as(usize, 1), loads.n);
 }
 
 test "destroying an svg view with loads running frees them" {

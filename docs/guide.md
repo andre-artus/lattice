@@ -626,6 +626,23 @@ picture the view shows `.placeholder`; `view.setPlaceholder(text)` changes it, f
 example to "Select a file" once a folder is open. Several views can share
 one `qwire.Context` (`.context`).
 
+qwire draws what it can of a faulty file and reports each problem: malformed XML (drawn
+up to that point), unsupported features, missing references, font substitutions. The
+view keeps those reports for the picture it shows and never drops them:
+`view.diagnostics()` lists them (`len()`, `at(i)`: kind, line and column, message,
+fallback taken; parse reports first, then the latest build's), and `on_diagnostics`
+runs whenever they change: after a load, a failure, a rebuild for a new theme, or a
+clear. A failed load also keeps `failure_error`, and `failure` puts it in words
+(`describeError`). Show them to the user, as vecta's warning bar does:
+
+```zig
+const d = view.diagnostics();
+for (0..d.len()) |i| {
+    const x = d.at(i);
+    std.debug.print("{d}:{d} {s}: {s}\n", .{ x.location.line, x.location.column, x.kind.label(), x.message });
+}
+```
+
 [`examples/svg_gallery.zig`](../examples/svg_gallery.zig) puts both together: a folder's
 thumbnails on the left, the selected file on the right.
 
