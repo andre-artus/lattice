@@ -701,3 +701,88 @@ test "flow panel skips hidden children and is one row when unbounded" {
     try expectEqual(items[0].bounds.y, items[4].bounds.y);
     try expectEqual(@as(f32, 4 * 100 + 3 * 10), fp.base.desired.w);
 }
+
+/// Paths (icons and check marks) in a window's last painted frame.
+fn pathCount(win: *platform.Window) usize {
+    win.paint() catch return 0;
+    var n: usize = 0;
+    for (win.last_frame.items) |cmd| {
+        if (cmd == .fill_path or cmd == .stroke_path) n += 1;
+    }
+    return n;
+}
+
+const IconRows = struct {
+    names: []const []const u8 = &.{ "Home", "Save", "Plain" },
+    fn count(self: *IconRows) usize {
+        return self.names.len;
+    }
+    fn text(self: *IconRows, i: usize) []const u8 {
+        return self.names[i];
+    }
+    fn icon(_: *IconRows, i: usize) ?controls.Icon {
+        return switch (i) {
+            0 => controls.icons.home,
+            1 => controls.icons.save,
+            else => null,
+        };
+    }
+};
+
+test "icons in tool bars, menus, tabs and list rows" {
+    var f: Fixture = .{};
+    try f.init(500, 300);
+    defer f.deinit();
+    const icons = controls.icons;
+
+    // An icon-only tool bar button: square, named by its tooltip.
+    const save = try controls.ToolBar.iconButton(gpa, icons.save, "Save (Ctrl+S)", .none);
+    const tb = try controls.ToolBar.create(gpa, .{ .children = &.{save} });
+    f.ui.setRoot(tb.widget());
+    f.layout();
+    try expectEqual(@as(f32, 36), save.bounds.w);
+    try expectEqualStrings("Save (Ctrl+S)", save.tooltip.?);
+    try expectEqualStrings("Save (Ctrl+S)", save.vtable.describe(save).name);
+    try expectEqual(3, pathCount(f.window())); // the save icon's three outlines
+
+    // Tabs: the icon widens the header by its size and a gap.
+    const tv = try controls.TabView.create(gpa, .{ .pages = &.{
+        .{ .title = "Home", .content = (try controls.Panel.create(gpa, .{})).widget(), .icon = icons.home },
+        .{ .title = "Home", .content = (try controls.Panel.create(gpa, .{})).widget() },
+    } });
+    f.ui.setRoot(tv.widget());
+    f.layout();
+    try expectEqual(f.ui.theme.icon_size + 6, tv.tabs.items[0].w - tv.tabs.items[1].w);
+    try expectEqual(2, pathCount(f.window())); // home: roof and walls
+    tv.setIcon(0, null);
+    f.layout();
+    try expectEqual(0, pathCount(f.window()));
+
+    // List rows: an icon column; rows without an icon leave it empty.
+    var rows: IconRows = .{};
+    const lb = try controls.ListBox.create(gpa, .{ .source = .ofIcons(IconRows, &rows, IconRows.count, IconRows.text, IconRows.icon) });
+    f.ui.setRoot(lb.widget());
+    f.layout();
+    try expectEqual(2 + 3, pathCount(f.window()));
+
+    // Menus: the icon sits in the check column; a check mark replaces it while checked.
+    const cm = try controls.ContextMenu.create(gpa);
+    defer cm.destroy();
+    _ = try cm.add(.{ .text = "Save", .icon = icons.save });
+    const wrap = try cm.add(.{ .text = "Wrap", .icon = icons.save, .checkable = true, .checked = true });
+    _ = try cm.add(.{ .text = "Plain" });
+    const panel = try controls.Panel.create(gpa, .{});
+    cm.attach(panel.widget());
+    f.ui.setRoot(panel.widget());
+    f.layout();
+    f.clickButton(100, 120, .right);
+    try expect(cm.isOpen());
+    const pop = cm.controller.levels[0].popup.popupUi().?.window.?;
+    try expectEqual(3 + 1, pathCount(pop));
+    f.press(.escape, .{});
+    wrap.checked = false;
+    f.clickButton(100, 120, .right);
+    const pop2 = cm.controller.levels[0].popup.popupUi().?.window.?;
+    try expectEqual(3 + 3, pathCount(pop2));
+    f.press(.escape, .{});
+}

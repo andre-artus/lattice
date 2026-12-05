@@ -12,6 +12,7 @@ const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
 const platform = @import("../platform/root.zig");
+const Icon = @import("icon.zig").Icon;
 const Widget = core.Widget;
 const Ui = core.Ui;
 const Popup = core.Popup;
@@ -113,6 +114,8 @@ pub const MenuItem = struct {
     checkable: bool = false,
     checked: bool = false,
     submenu: ?*Menu = null,
+    /// Drawn before the text (the check mark takes its place while checked).
+    icon: ?Icon = null,
     /// For the application.
     tag: usize = 0,
 
@@ -137,6 +140,9 @@ pub const ItemOptions = struct {
     enabled: bool = true,
     checkable: bool = false,
     checked: bool = false,
+    /// Drawn before the text, e.g. `icons.save`; best the same icon as the command's tool
+    /// bar button.
+    icon: ?Icon = null,
     tag: usize = 0,
 };
 
@@ -173,6 +179,7 @@ pub const Menu = struct {
             .enabled = opts.enabled,
             .checkable = opts.checkable,
             .checked = opts.checked,
+            .icon = opts.icon,
             .tag = opts.tag,
         };
         try self.items.append(gpa, item);
@@ -203,8 +210,9 @@ pub const Menu = struct {
         return null;
     }
 
-    fn anyCheckable(self: *const Menu) bool {
-        for (self.items.items) |it| if (it.checkable) return true;
+    /// Some item has a check mark or an icon, so the list keeps a column for them.
+    fn hasGutter(self: *const Menu) bool {
+        for (self.items.items) |it| if (it.checkable or it.icon != null) return true;
         return false;
     }
 };
@@ -294,7 +302,7 @@ pub const MenuList = struct {
             sc_w = @max(sc_w, textWidth(ui, it.shortcut_text));
             sub = sub or it.submenu != null;
         }
-        const check: f32 = if (self.menu != null and self.menu.?.anyCheckable()) check_w else 0;
+        const check: f32 = if (self.menu != null and self.menu.?.hasGutter()) check_w else 0;
         var wd = inset + text_pad + check + text_w + text_pad + inset;
         if (sc_w > 0) wd += shortcut_gap + sc_w;
         if (sub) wd += arrow_w;
@@ -312,7 +320,7 @@ pub const MenuList = struct {
         };
         c.fillRect(b, t.popup_bg);
         c.strokeRect(b.inset(0.5), t.popup_border, 1);
-        const check: f32 = if (self.menu != null and self.menu.?.anyCheckable()) check_w else 0;
+        const check: f32 = if (self.menu != null and self.menu.?.hasGutter()) check_w else 0;
         for (self.items(), 0..) |it, i| {
             const r = self.itemRect(i);
             if (it.separator) {
@@ -332,6 +340,9 @@ pub const MenuList = struct {
                 path.lineTo(.{ .x = cx - 1.5, .y = cy + 3.5 }) catch {};
                 path.lineTo(.{ .x = cx + 5, .y = cy - 3.5 }) catch {};
                 c.strokePath(&path, fg, .{ .width = 1.25, .cap = .round, .join = .round });
+            } else if (it.icon) |ic| {
+                const sz = t.icon_size;
+                ic.draw(ctx.ui, c, sz, .{ .x = row.x + text_pad + 6 - sz / 2, .y = row.y, .w = sz, .h = row.h }, fg);
             }
             const tx = row.x + text_pad + check;
             if (gfx.TextLayout.init(ctx.ui.textSystem(), it.caption.text, textStyle(ctx.ui), .{})) |l| {

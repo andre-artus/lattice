@@ -5,6 +5,7 @@ const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
 const Button = @import("button.zig").Button;
+const Icon = @import("icon.zig").Icon;
 const Widget = core.Widget;
 const Ui = core.Ui;
 
@@ -84,6 +85,15 @@ pub const ToolBar = struct {
     /// A subtle button for the tool bar.
     pub fn button(gpa: std.mem.Allocator, text: []const u8, on_click: core.Callback(*Button)) !*Widget {
         const b = try Button.create(gpa, .{ .text = text, .variant = .subtle, .on_click = on_click, .layout = .{ .padding = .symmetric(10, 0), .height = 32 } });
+        return b.widget();
+    }
+
+    /// A square icon button for the tool bar. `text` names the command: it is the tooltip
+    /// and what screen readers say, e.g. `iconButton(gpa, icons.save, "Save (Ctrl+S)", cb)`.
+    pub fn iconButton(gpa: std.mem.Allocator, icon: Icon, text: []const u8, on_click: core.Callback(*Button)) !*Widget {
+        const b = try Button.create(gpa, .{ .icon = icon, .variant = .subtle, .on_click = on_click, .layout = .{ .width = 36, .height = 32 } });
+        errdefer b.widget().destroy();
+        try b.widget().setTooltip(text);
         return b.widget();
     }
 

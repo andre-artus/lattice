@@ -10,6 +10,7 @@
 const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
+const Icon = @import("icon.zig").Icon;
 const ScrollBar = @import("scrollbar.zig").ScrollBar;
 const Widget = core.Widget;
 const Ui = core.Ui;
@@ -20,6 +21,8 @@ pub const Source = struct {
     ctx: ?*anyopaque = null,
     count: *const fn (?*anyopaque) usize,
     text: *const fn (?*anyopaque, usize) []const u8,
+    /// Each item's icon, drawn before its text (null: no icon column).
+    icon: ?*const fn (?*anyopaque, usize) ?Icon = null,
 
     pub fn of(comptime T: type, ctx: *T, comptime count: fn (*T) usize, comptime text: fn (*T, usize) []const u8) Source {
         const S = struct {
@@ -31,6 +34,18 @@ pub const Source = struct {
             }
         };
         return .{ .ctx = ctx, .count = S.c, .text = S.t };
+    }
+
+    /// Like `of`, with an icon per item (null for none; the column stays).
+    pub fn ofIcons(comptime T: type, ctx: *T, comptime count: fn (*T) usize, comptime text: fn (*T, usize) []const u8, comptime icon: fn (*T, usize) ?Icon) Source {
+        const S = struct {
+            fn ic(p: ?*anyopaque, i: usize) ?Icon {
+                return icon(@ptrCast(@alignCast(p.?)), i);
+            }
+        };
+        var s = of(T, ctx, count, text);
+        s.icon = S.ic;
+        return s;
     }
 };
 
@@ -171,6 +186,12 @@ pub const ListBox = struct {
     pub fn count(self: *const ListBox) usize {
         return self.source.count(self.source.ctx);
     }
+
+    /// Where item text starts: after the icon column when the source has icons.
+    fn textX(self: *const ListBox, ui: *Ui) f32 {
+        return if (self.source.icon != null) text_x + ui.theme.icon_size + icon_gap else text_x;
+    }
+    const icon_gap: f32 = 8;
 
     pub fn itemText(self: *const ListBox, i: usize) []const u8 {
         return self.source.text(self.source.ctx, i);
@@ -362,7 +383,7 @@ pub const ListBox = struct {
             widest = @max(widest, l.size().w);
         }
         const rows: f32 = @floatFromInt(@max(1, @min(n, self.visible_rows)));
-        return .{ .w = widest + text_x + 12 + ui.theme.scrollbar_size, .h = rows * self.rowHeight() + 2 * pad_y };
+        return .{ .w = widest + self.textX(ui) + 12 + ui.theme.scrollbar_size, .h = rows * self.rowHeight() + 2 * pad_y };
     }
 
     fn arrange(w: *Widget, ui: *Ui, _: gfx.Rect) void {
@@ -401,7 +422,8 @@ pub const ListBox = struct {
         defer c.popClip();
         const first: usize = @intFromFloat(self.offset / rh);
         const last: usize = @min(n, @as(usize, @intFromFloat(@ceil((self.offset + v.h) / rh))) + 1);
-        const text_w = @max(0, v.w - text_x - 8 - t.scrollbar_size);
+        const tx = self.textX(ctx.ui);
+        const text_w = @max(0, v.w - tx - 8 - t.scrollbar_size);
         var i = first;
         while (i < last) : (i += 1) {
             const y = v.y + @as(f32, @floatFromInt(i)) * rh - self.offset;
@@ -422,7 +444,11 @@ pub const ListBox = struct {
             var layout = gfx.TextLayout.init(ctx.ui.textSystem(), self.itemText(i), t.body, .{ .max_width = text_w, .ellipsis = true }) catch continue;
             defer layout.deinit();
             const s = layout.size();
-            c.drawText(&layout, .{ .x = v.x + text_x, .y = y + (rh - s.h) / 2 }, if (enabled) t.text else t.text_disabled);
+            const fg = if (enabled) t.text else t.text_disabled;
+            if (self.source.icon) |icon_of| if (icon_of(self.source.ctx, i)) |ic| {
+                ic.draw(ctx.ui, c, t.icon_size, .{ .x = v.x + text_x, .y = y, .w = t.icon_size, .h = rh }, fg);
+            };
+            c.drawText(&layout, .{ .x = v.x + tx, .y = y + (rh - s.h) / 2 }, fg);
             if (self.current == i and w.flags.focused and ctx.ui.focus_visible and ctx.ui.window_focused) {
                 c.strokeRoundRect(row, t.radius, t.focus_ring, 1);
             }

@@ -201,7 +201,7 @@ const App = struct {
         self.setStatus("Tab {d}", .{tv.selected + 1});
     }
     fn onToolButton(self: *App, b: *lt.Button) void {
-        self.setStatus("Tool: {s}", .{b.text()});
+        self.setStatus("Tool: {s}", .{b.widget().tooltip orelse b.text()});
     }
     fn onTreeSelect(self: *App, tv: *lt.TreeView) void {
         const node = tv.selected orelse return;
@@ -215,7 +215,8 @@ const App = struct {
         var buf: [32]u8 = undefined;
         for (0..200) |i| {
             const name = std.fmt.bufPrint(&buf, "item {d:0>3}.dat", .{i + 1}) catch continue;
-            _ = tv.add(node, name) catch return;
+            const item = tv.add(node, name) catch return;
+            item.icon = lt.icons.page;
         }
         self.setStatus("Loaded 200 items into {s}", .{node.text});
     }
@@ -233,9 +234,9 @@ fn buildMenus(gpa: std.mem.Allocator, app: *App) !*lt.MenuBar {
     const bar = try lt.MenuBar.create(gpa, .{});
     errdefer bar.base.destroy();
     const file = try bar.addMenu("&File");
-    _ = try file.add(.{ .text = "&New", .shortcut = "Ctrl+N", .on_click = .of(App, app, App.onNew) });
-    _ = try file.add(.{ .text = "&Open...", .shortcut = "Ctrl+O", .on_click = .of(App, app, App.onOpen) });
-    _ = try file.add(.{ .text = "Save &As...", .shortcut = "Ctrl+Shift+S", .on_click = .of(App, app, App.onSaveAs) });
+    _ = try file.add(.{ .text = "&New", .shortcut = "Ctrl+N", .icon = lt.icons.new, .on_click = .of(App, app, App.onNew) });
+    _ = try file.add(.{ .text = "&Open...", .shortcut = "Ctrl+O", .icon = lt.icons.open, .on_click = .of(App, app, App.onOpen) });
+    _ = try file.add(.{ .text = "Save &As...", .shortcut = "Ctrl+Shift+S", .icon = lt.icons.save, .on_click = .of(App, app, App.onSaveAs) });
     try file.addSeparator();
     const recent = try file.addSubmenu("&Recent");
     _ = try recent.add(.{ .text = "&1 notes.md", .on_click = .of(App, app, App.onEdit) });
@@ -245,11 +246,11 @@ fn buildMenus(gpa: std.mem.Allocator, app: *App) !*lt.MenuBar {
     _ = try file.add(.{ .text = "E&xit", .shortcut = "Alt+F4", .on_click = .of(App, app, App.onExit) });
 
     const edit = try bar.addMenu("&Edit");
-    _ = try edit.add(.{ .text = "&Undo", .shortcut = "Ctrl+Z", .enabled = false });
+    _ = try edit.add(.{ .text = "&Undo", .shortcut = "Ctrl+Z", .icon = lt.icons.undo, .enabled = false });
     try edit.addSeparator();
-    _ = try edit.add(.{ .text = "Cu&t", .shortcut = "Ctrl+X", .on_click = .of(App, app, App.onEdit) });
-    _ = try edit.add(.{ .text = "&Copy", .shortcut = "Ctrl+C", .on_click = .of(App, app, App.onEdit) });
-    _ = try edit.add(.{ .text = "&Paste", .shortcut = "Ctrl+V", .on_click = .of(App, app, App.onEdit) });
+    _ = try edit.add(.{ .text = "Cu&t", .shortcut = "Ctrl+X", .icon = lt.icons.cut, .on_click = .of(App, app, App.onEdit) });
+    _ = try edit.add(.{ .text = "&Copy", .shortcut = "Ctrl+C", .icon = lt.icons.copy, .on_click = .of(App, app, App.onEdit) });
+    _ = try edit.add(.{ .text = "&Paste", .shortcut = "Ctrl+V", .icon = lt.icons.paste, .on_click = .of(App, app, App.onEdit) });
 
     const view = try bar.addMenu("&View");
     const theme = try view.addSubmenu("&Theme");
@@ -261,28 +262,29 @@ fn buildMenus(gpa: std.mem.Allocator, app: *App) !*lt.MenuBar {
     _ = try view.add(.{ .text = "Simulate &GPU reset", .on_click = .of(App, app, App.onGpuReset) });
 
     const help = try bar.addMenu("&Help");
-    _ = try help.add(.{ .text = "&About lattice", .shortcut = "F1", .on_click = .of(App, app, App.onAbout) });
+    _ = try help.add(.{ .text = "&About lattice", .shortcut = "F1", .icon = lt.icons.info, .on_click = .of(App, app, App.onAbout) });
     return bar;
 }
 
 fn buildToolBar(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
-    const tip = struct {
-        fn make(g: std.mem.Allocator, text: []const u8, hint: []const u8, a: *App) !*lt.Widget {
-            const w = try lt.ToolBar.button(g, text, .of(App, a, App.onToolButton));
-            try w.setTooltip(hint);
-            return w;
-        }
-    }.make;
+    const ic = lt.icons;
+    const cb: lt.Callback(*lt.Button) = .of(App, app, App.onToolButton);
+    const disabled = try lt.ToolBar.iconButton(gpa, ic.undo, "Undo (Ctrl+Z)", cb);
+    disabled.setEnabled(false);
     const tb = try lt.ToolBar.create(gpa, .{ .children = &.{
-        try tip(gpa, "New", "New document (Ctrl+N)", app),
-        try tip(gpa, "Open", "Open a file (Ctrl+O)", app),
-        try tip(gpa, "Save", "Save the document", app),
+        try lt.ToolBar.iconButton(gpa, ic.new, "New document (Ctrl+N)", cb),
+        try lt.ToolBar.iconButton(gpa, ic.open, "Open a file (Ctrl+O)", cb),
+        try lt.ToolBar.iconButton(gpa, ic.save, "Save the document", cb),
         try lt.ToolBar.separator(gpa),
-        try tip(gpa, "Cut", "Cut the selection", app),
-        try tip(gpa, "Copy", "Copy the selection", app),
-        try tip(gpa, "Paste", "Paste from the clipboard", app),
+        disabled,
+        try lt.ToolBar.iconButton(gpa, ic.cut, "Cut the selection (Ctrl+X)", cb),
+        try lt.ToolBar.iconButton(gpa, ic.copy, "Copy the selection (Ctrl+C)", cb),
+        try lt.ToolBar.iconButton(gpa, ic.paste, "Paste from the clipboard (Ctrl+V)", cb),
         try lt.ToolBar.separator(gpa),
-        try tip(gpa, "Help", "About lattice (F1)", app),
+        try lt.ToolBar.iconButton(gpa, ic.settings, "Settings", cb),
+        try lt.ToolBar.iconButton(gpa, ic.help, "About lattice (F1)", cb),
+        try lt.ToolBar.separator(gpa),
+        try lt.ToolBar.button(gpa, "Text button", cb),
     } });
     return tb.widget();
 }
@@ -391,6 +393,17 @@ fn buildTree(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     big.lazy = true;
     _ = try tv.add(null, "README.md");
     tv.setExpanded(src, true);
+    // Folder icons on nodes with children (open while expanded), a page on the rest.
+    const S = struct {
+        fn set(n: *lt.TreeNode) void {
+            if (n.children.items.len > 0 or n.lazy) {
+                n.icon = lt.icons.folder;
+                n.icon_open = lt.icons.folder_open;
+            } else n.icon = lt.icons.page;
+            for (n.children.items) |c| set(c);
+        }
+    };
+    for (tv.roots.items) |r| S.set(r);
 
     app.details = try lt.Label.create(gpa, .{ .text = "Select a node.", .wrap = true });
     const right = try lt.Panel.create(gpa, .{ .variant = .card, .layout = .{ .padding = .all(16) }, .children = &.{(try lt.Stack.create(gpa, .{ .spacing = 8, .children = &.{
@@ -434,9 +447,9 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
 
     const tabs = try lt.TabView.create(gpa, .{
         .pages = &.{
-            .{ .title = "&Basics", .content = try buildBasics(gpa, app) },
-            .{ .title = "&Tree", .content = try buildTree(gpa, app) },
-            .{ .title = "&Dialogs", .content = try buildDialogs(gpa, app) },
+            .{ .title = "&Basics", .content = try buildBasics(gpa, app), .icon = lt.icons.home },
+            .{ .title = "&Tree", .content = try buildTree(gpa, app), .icon = lt.icons.folder },
+            .{ .title = "&Dialogs", .content = try buildDialogs(gpa, app), .icon = lt.icons.info },
         },
         .on_change = .of(App, app, App.onTab),
         .layout = .{ .row = 2, .padding = .{ .left = 16, .right = 16, .top = 8, .bottom = 16 } },
@@ -465,12 +478,12 @@ pub fn main() !void {
     var app: App = .{ .gpa = gpa, .platform = &platform };
     app.context = try lt.ContextMenu.create(gpa);
     defer app.context.destroy();
-    _ = try app.context.add(.{ .text = "Cu&t", .shortcut = "Ctrl+X", .on_click = .of(App, &app, App.onEdit) });
-    _ = try app.context.add(.{ .text = "&Copy", .shortcut = "Ctrl+C", .on_click = .of(App, &app, App.onEdit) });
-    _ = try app.context.add(.{ .text = "&Paste", .shortcut = "Ctrl+V", .on_click = .of(App, &app, App.onEdit) });
+    _ = try app.context.add(.{ .text = "Cu&t", .shortcut = "Ctrl+X", .icon = lt.icons.cut, .on_click = .of(App, &app, App.onEdit) });
+    _ = try app.context.add(.{ .text = "&Copy", .shortcut = "Ctrl+C", .icon = lt.icons.copy, .on_click = .of(App, &app, App.onEdit) });
+    _ = try app.context.add(.{ .text = "&Paste", .shortcut = "Ctrl+V", .icon = lt.icons.paste, .on_click = .of(App, &app, App.onEdit) });
     try app.context.addSeparator();
     const more = try app.context.addSubmenu("&More");
-    _ = try more.add(.{ .text = "&Rename...", .on_click = .of(App, &app, App.onEdit) });
+    _ = try more.add(.{ .text = "&Rename...", .icon = lt.icons.edit, .on_click = .of(App, &app, App.onEdit) });
     _ = try more.add(.{ .text = "&Properties", .on_click = .of(App, &app, App.onEdit) });
 
     app.ui = try lt.Ui.create(gpa, &platform, .{ .window = .{

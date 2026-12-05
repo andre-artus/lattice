@@ -5,6 +5,7 @@
 const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
+const Icon = @import("icon.zig").Icon;
 const platform = @import("../platform/root.zig");
 const Widget = core.Widget;
 const Ui = core.Ui;
@@ -19,6 +20,7 @@ pub const TabView = struct {
 
     pub const Tab = struct {
         caption: core.AccessText,
+        icon: ?Icon = null,
         cache: core.TextCache = .{},
         /// Header geometry (local), set by arrange.
         x: f32 = 0,
@@ -29,10 +31,13 @@ pub const TabView = struct {
         /// "&" marks the access key.
         title: []const u8,
         content: *Widget,
+        /// Drawn before the title.
+        icon: ?Icon = null,
     };
 
     const strip_h: f32 = 40;
     const tab_pad: f32 = 12;
+    const icon_gap: f32 = 6;
     const page_gap: f32 = 8;
 
     pub const Options = struct {
@@ -68,6 +73,7 @@ pub const TabView = struct {
                 self.base.destroy();
                 return e;
             };
+            self.tabs.items[i].icon = p.icon;
         }
         self.select(@min(opts.selected, self.tabs.items.len -| 1));
         return self;
@@ -87,6 +93,20 @@ pub const TabView = struct {
         try self.base.addChild(content);
         self.tabs.appendAssumeCapacity(.{ .caption = caption });
         content.setVisible(self.tabs.items.len - 1 == self.selected);
+    }
+
+    /// Replaces tab `i`'s icon (null: none).
+    pub fn setIcon(self: *TabView, i: usize, icon: ?Icon) void {
+        if (i >= self.tabs.items.len) return;
+        self.tabs.items[i].icon = icon;
+        self.base.invalidateLayout();
+    }
+
+    /// The width of a tab's header: padding, icon and title.
+    fn tabWidth(ui: *Ui, t: *Tab) f32 {
+        const lead: f32 = if (t.icon != null) ui.theme.icon_size + icon_gap else 0;
+        const text: f32 = if (t.cache.get(ui, t.caption.text, style(ui), .{})) |l| l.size().w else 0;
+        return text + lead + 2 * tab_pad;
     }
 
     pub fn count(self: *const TabView) usize {
@@ -138,9 +158,7 @@ pub const TabView = struct {
     fn measure(w: *Widget, ui: *Ui, available: gfx.Size) gfx.Size {
         const self = w.as(TabView);
         var strip_w: f32 = 0;
-        for (self.tabs.items) |*t| {
-            if (t.cache.get(ui, t.caption.text, style(ui), .{})) |l| strip_w += l.size().w + 2 * tab_pad;
-        }
+        for (self.tabs.items) |*t| strip_w += tabWidth(ui, t);
         var s: gfx.Size = .{ .w = strip_w, .h = strip_h };
         const avail: gfx.Size = .{ .w = available.w, .h = @max(0, available.h - strip_h - page_gap) };
         for (w.children.items) |c| {
@@ -155,7 +173,7 @@ pub const TabView = struct {
         const self = w.as(TabView);
         var x = r.x;
         for (self.tabs.items) |*t| {
-            const tw = if (t.cache.get(ui, t.caption.text, style(ui), .{})) |l| l.size().w + 2 * tab_pad else 2 * tab_pad;
+            const tw = tabWidth(ui, t);
             t.x = x;
             t.w = tw;
             x += tw;
@@ -185,9 +203,14 @@ pub const TabView = struct {
             const l = tab.cache.get(ctx.ui, tab.caption.text, style(ctx.ui), .{}) orelse continue;
             const s = l.size();
             const color = if (!enabled) t.text_disabled else if (sel) t.text else t.text_muted;
-            ctx.accessText(l, .{ .x = cell.x + tab_pad, .y = cell.y + (strip_h - s.h) / 2 - 1 }, color, &tab.caption);
+            var tx = cell.x + tab_pad;
+            if (tab.icon) |ic| {
+                ic.draw(ctx.ui, c, t.icon_size, .{ .x = tx, .y = cell.y, .w = t.icon_size, .h = strip_h - 2 }, color);
+                tx += t.icon_size + icon_gap;
+            }
+            ctx.accessText(l, .{ .x = tx, .y = cell.y + (strip_h - s.h) / 2 - 1 }, color, &tab.caption);
             if (sel) {
-                const pill_w = @min(s.w, 24 + s.w / 2);
+                const pill_w = @min(cell.w - 2 * tab_pad, 24 + s.w / 2);
                 c.fillRoundRect(.{ .x = cell.x + (cell.w - pill_w) / 2, .y = top + strip_h - 3, .w = pill_w, .h = 3 }, 1.5, if (enabled) t.accent else t.accent_disabled);
             }
         }
