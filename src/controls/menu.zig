@@ -186,6 +186,13 @@ pub const Menu = struct {
         return item;
     }
 
+    /// Removes every item, so a list such as recent files can be built again. Call it while
+    /// the menu is closed.
+    pub fn clear(self: *Menu) void {
+        for (self.items.items) |it| it.destroy(self.gpa);
+        self.items.clearRetainingCapacity();
+    }
+
     pub fn addSeparator(self: *Menu) !void {
         const item = try self.add(.{ .text = "" });
         item.separator = true;

@@ -691,7 +691,8 @@ _ = try recent.add(.{ .text = "notes.txt", .tag = 1, .on_click = .of(App, app, A
 ```
 
 `add` returns the `*MenuItem`. Keep it if you want to change `enabled` or `checked`
-later. The handler receives the item, so a single handler can serve several items by
+later. To rebuild a list such as recent files, call `clear()` on its menu (while it is
+closed) and add the items again. The handler receives the item, so a single handler can serve several items by
 reading `item.tag`.
 
 The other pieces:

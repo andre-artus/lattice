@@ -911,3 +911,16 @@ test "window placement: given at creation, read back, set again" {
     ui.window.?.setPlacement(.{ .x = 1, .y = 2, .width = 3, .height = 4 });
     try expect(!ui.window.?.placement().?.maximized);
 }
+
+test "menu: clear removes every item (submenus too) so a list can be rebuilt" {
+    const m = try controls.Menu.create(gpa);
+    defer m.destroy();
+    _ = try m.add(.{ .text = "a.md", .tag = 1 });
+    const sub = try m.addSubmenu("More");
+    _ = try sub.add(.{ .text = "b.md" });
+    try expectEqual(@as(usize, 2), m.items.items.len);
+    m.clear();
+    try expectEqual(@as(usize, 0), m.items.items.len);
+    _ = try m.add(.{ .text = "c.md", .tag = 3 });
+    try expectEqual(@as(usize, 3), m.items.items[0].tag);
+}
