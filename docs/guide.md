@@ -901,6 +901,7 @@ that option to the dependency. `src/controls/tests.zig` has many more examples
 | `ComboBox` | drop-down list, or editable with suggestions | inputs |
 | `ListBox` | virtualized list, single or multiple selection | inputs |
 | `TreeView` | virtualized tree with lazy children | gallery |
+| `IconView` | a plain icon (status marks, empty states, legends) | — |
 | `DatePicker`, `TimePicker`, `Calendar` | dates and times in the system locale | gallery |
 | `TabView` | pages with tabs | gallery |
 | `GroupBox`, `Panel` | captioned frame; background or card | gallery, widgets |

@@ -30,6 +30,7 @@ your own icons, and the ideas for a fuller icon system later.
   | Menu items | `.icon` in the check column (a check mark replaces it while checked) |
   | `TabView` | `Page.icon`, or `setIcon(i, icon)` |
   | `ListBox` | `Source.ofIcons(T, ctx, count, text, icon)` gives every row an icon column |
+  | `IconView` | a plain icon on its own: `.icon`, `.size` (default `icon_size`), `.tone` (`text`, `muted`, `accent`) or `.color`, and a `.description` for screen readers |
 
 - `Theme.icon_size` (16 DIPs) is the size controls draw icons at.
 
@@ -38,6 +39,8 @@ const tb = try lt.ToolBar.create(gpa, .{ .children = &.{
     try lt.ToolBar.iconButton(gpa, lt.icons.save, "Save (Ctrl+S)", .of(App, app, App.onSave)),
 } });
 _ = try file.add(.{ .text = "&Save", .shortcut = "Ctrl+S", .icon = lt.icons.save, .on_click = cb });
+// A warning bar's mark: a plain icon in a colour of the app's choosing.
+const mark = try lt.IconView.create(gpa, .{ .icon = lt.icons.warning, .color = warn_color, .description = "Warning" });
 ```
 
 ### States

@@ -61,6 +61,7 @@ pub const Splitter = controls.Splitter;
 pub const TreeView = controls.TreeView;
 pub const Icon = controls.Icon;
 pub const icons = controls.icons;
+pub const IconView = controls.IconView;
 pub const TreeNode = controls.TreeNode;
 pub const Menu = controls.Menu;
 pub const MenuItem = controls.MenuItem;

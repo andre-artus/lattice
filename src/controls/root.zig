@@ -38,6 +38,7 @@ pub const TreeView = @import("treeview.zig").TreeView;
 pub const icon = @import("icon.zig");
 pub const Icon = icon.Icon;
 pub const icons = icon.icons;
+pub const IconView = @import("iconview.zig").IconView;
 pub const TreeNode = @import("treeview.zig").TreeNode;
 pub const menu = @import("menu.zig");
 pub const Menu = menu.Menu;

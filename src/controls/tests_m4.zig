@@ -853,3 +853,48 @@ test "tree view: expand all, collapse all, reveal, insert, right click selects" 
     f.clickButton(bounds.x + 80, bounds.y + 4 + rh * 0.5, .right); // row 0: "0"
     try expect(tv.selected == first);
 }
+
+test "icon view: size, colour by tone or override, disabled, description" {
+    var f: Fixture = .{};
+    try f.init(200, 100);
+    defer f.deinit();
+    const row = try controls.Stack.create(gpa, .{ .axis = .horizontal });
+    const plain = try controls.IconView.create(gpa, .{ .icon = controls.icons.warning, .description = "Warning" });
+    const big = try controls.IconView.create(gpa, .{ .icon = controls.icons.info, .size = 32, .tone = .accent });
+    try row.base.addChild(plain.widget());
+    try row.base.addChild(big.widget());
+    f.ui.setRoot(&row.base);
+    f.layout();
+    try expectEqual(f.ui.theme.icon_size, plain.base.bounds.w);
+    try expectEqual(@as(f32, 32), big.base.bounds.w);
+
+    const t = &f.ui.theme;
+    try expect(std.meta.eql(plain.resolvedColor(t), t.text));
+    try expect(std.meta.eql(big.resolvedColor(t), t.accent));
+    const yellow = gfx.Color.rgb8(0xC0, 0x90, 0x00);
+    plain.setColor(yellow);
+    try expect(std.meta.eql(plain.resolvedColor(t), yellow));
+    plain.base.setEnabled(false);
+    try expect(std.meta.eql(plain.resolvedColor(t), t.text_disabled));
+
+    // It paints paths in its colour, inside its bounds.
+    plain.base.setEnabled(true);
+    try f.window().paint();
+    var found = false;
+    for (f.window().last_frame.items) |cmd| switch (cmd) {
+        .fill_path => |p| if (std.meta.eql(p.color, yellow)) {
+            found = true;
+            try expect(p.bounds.x >= plain.base.bounds.x - 0.01 and p.bounds.right() <= plain.base.bounds.right() + 0.01);
+        },
+        .stroke_path => |p| if (std.meta.eql(p.color, yellow)) {
+            found = true;
+        },
+        else => {},
+    };
+    try expect(found);
+
+    try expectEqualStrings("Warning", plain.base.vtable.describe(&plain.base).name);
+    try plain.setDescription("Problem");
+    try expectEqualStrings("Problem", plain.base.vtable.describe(&plain.base).name);
+    try expect(!plain.base.flags.focusable and !plain.base.flags.hit_test);
+}
