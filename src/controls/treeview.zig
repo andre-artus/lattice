@@ -5,7 +5,9 @@
 //! marked `lazy` to show a chevron before it has children; `on_expand` is the place to fill it.
 //!
 //! Keys: Up/Down, Home/End, Page Up/Down move; Right expands (or steps into the first child);
-//! Left collapses (or steps to the parent); Enter activates; typing jumps by prefix.
+//! Left collapses (or steps to the parent); numpad * expands the selected node and everything
+//! under it; Enter activates; typing jumps by prefix. A right click selects the row under the
+//! pointer before the context menu (if any) opens.
 
 const std = @import("std");
 const gfx = @import("../gfx/root.zig");
@@ -140,6 +142,34 @@ pub const TreeView = struct {
         return node;
     }
 
+    /// Adds a node under `parent` (null: at the top level) at position `index` among its
+    /// siblings (clamped to the end). The text is copied. Use it to keep a sorted tree sorted
+    /// when an item appears.
+    pub fn insert(self: *TreeView, parent: ?*TreeNode, index: usize, text: []const u8) !*TreeNode {
+        const gpa = self.base.gpa;
+        const node = try gpa.create(TreeNode);
+        errdefer gpa.destroy(node);
+        node.* = .{ .text = try gpa.dupe(u8, text), .parent = parent };
+        errdefer gpa.free(node.text);
+        const list = if (parent) |p| &p.children else &self.roots;
+        try list.insert(gpa, @min(index, list.items.len), node);
+        self.hot = null;
+        self.changed();
+        return node;
+    }
+
+    /// The nodes at the top level, or `parent`'s children.
+    pub fn childrenOf(self: *TreeView, parent: ?*TreeNode) []*TreeNode {
+        return if (parent) |p| p.children.items else self.roots.items;
+    }
+
+    /// Changes `node`'s icons (null `icon_open`: `icon` while expanded too) and redraws.
+    pub fn setIcon(self: *TreeView, node: *TreeNode, icon: ?icon_mod.Icon, icon_open: ?icon_mod.Icon) void {
+        node.icon = icon;
+        node.icon_open = icon_open;
+        self.base.invalidate();
+    }
+
     /// Removes `node` and everything under it.
     pub fn remove(self: *TreeView, node: *TreeNode) void {
         const list = if (node.parent) |p| &p.children else &self.roots;
@@ -207,6 +237,101 @@ pub const TreeView = struct {
         }
     }
 
+    /// Limits for `expandAll`. Lazy nodes fill themselves through `on_expand`, so expanding a
+    /// big lazy tree (a disk, say) can be bounded.
+    pub const ExpandLimit = struct {
+        /// Levels below the starting node(s) to open: 0 opens only the starting node(s).
+        max_depth: usize = std.math.maxInt(usize),
+        /// Stop after opening this many nodes.
+        max_nodes: usize = std.math.maxInt(usize),
+    };
+
+    /// Expands `node` and everything under it (null: the whole tree), depth first, within
+    /// `limit`. Lazy nodes are filled first, through `on_expand`, as when the user opens
+    /// them. The selection stays where it is. Returns the number of nodes it opened.
+    pub fn expandAll(self: *TreeView, node: ?*TreeNode, limit: ExpandLimit) usize {
+        var opened: usize = 0;
+        if (node) |n| {
+            self.expandTree(n, 0, limit, &opened);
+        } else {
+            // Index loop: on_expand may add top-level nodes.
+            var i: usize = 0;
+            while (i < self.roots.items.len) : (i += 1) self.expandTree(self.roots.items[i], 0, limit, &opened);
+        }
+        if (opened > 0) self.structureChanged();
+        return opened;
+    }
+
+    fn expandTree(self: *TreeView, node: *TreeNode, level: usize, limit: ExpandLimit, opened: *usize) void {
+        if (!node.hasChildren()) return;
+        if (!node.expanded) {
+            if (opened.* >= limit.max_nodes) return;
+            self.expanding = node;
+            self.on_expand.call(self);
+            self.expanding = null;
+            node.expanded = true;
+            opened.* += 1;
+        }
+        if (level >= limit.max_depth) return;
+        var i: usize = 0;
+        while (i < node.children.items.len) : (i += 1) self.expandTree(node.children.items[i], level + 1, limit, opened);
+    }
+
+    /// Collapses `node` and everything under it (null: the whole tree), so each node opens
+    /// collapsed again later. A selection that becomes hidden moves up to the nearest node
+    /// still showing, and `on_select` fires.
+    pub fn collapseAll(self: *TreeView, node: ?*TreeNode) void {
+        var any = false;
+        if (node) |n| {
+            collapseTree(n, &any);
+        } else {
+            for (self.roots.items) |r| collapseTree(r, &any);
+        }
+        if (!any) return;
+        if (self.selected) |s| {
+            const shown = self.shownAncestor(s);
+            if (shown != s) {
+                self.selected = shown;
+                self.base.a11yItemMoved();
+                self.on_select.call(self);
+            }
+        }
+        self.structureChanged();
+    }
+
+    fn collapseTree(node: *TreeNode, any: *bool) void {
+        if (node.expanded) {
+            node.expanded = false;
+            any.* = true;
+        }
+        for (node.children.items) |c| collapseTree(c, any);
+    }
+
+    /// `node` if every ancestor is expanded, else its topmost collapsed ancestor: the row
+    /// that shows it.
+    pub fn shownAncestor(_: *const TreeView, node: *TreeNode) *TreeNode {
+        var shown = node;
+        var cur = node.parent;
+        while (cur) |c| : (cur = c.parent) if (!c.expanded) {
+            shown = c;
+        };
+        return shown;
+    }
+
+    fn structureChanged(self: *TreeView) void {
+        self.hot = null;
+        self.changed();
+        if (self.base.ui) |ui| ui.a11yNotify(.{ .children = ui.a11yNode(&self.base, 0) });
+    }
+
+    /// Expands every ancestor of `node` and scrolls its row into view, without changing the
+    /// selection.
+    pub fn reveal(self: *TreeView, node: *TreeNode) void {
+        var cur = node.parent;
+        while (cur) |c| : (cur = c.parent) self.setExpanded(c, true);
+        self.scrollTo(node);
+    }
+
     /// Expands every ancestor of `node`, selects it and scrolls to it (no callback).
     pub fn select(self: *TreeView, node: ?*TreeNode) void {
         if (node) |n| {
@@ -214,7 +339,7 @@ pub const TreeView = struct {
             while (cur) |c| : (cur = c.parent) self.setExpanded(c, true);
         }
         self.selected = node;
-        if (node) |n| self.reveal(n);
+        if (node) |n| self.scrollTo(n);
         self.base.invalidate();
         if (node != null) self.base.a11yItemMoved();
     }
@@ -274,8 +399,8 @@ pub const TreeView = struct {
         self.base.invalidate();
     }
 
-    /// Scrolls `node`'s row into view.
-    fn reveal(self: *TreeView, node: *const TreeNode) void {
+    /// Scrolls `node`'s row into view (if it is on a row).
+    fn scrollTo(self: *TreeView, node: *const TreeNode) void {
         const i = self.rowOf(node) orelse return;
         const view = self.viewRect().h;
         if (view <= 0) return;
@@ -401,6 +526,12 @@ pub const TreeView = struct {
                 w.invalidate();
             },
             .pointer_down => |b| {
+                if (b.button == .right and ctx.target == w) {
+                    // Select what the context menu will act on; leave the event unhandled so
+                    // the menu still opens on release.
+                    if (self.rowAt(b.pos)) |i| self.userSelect(self.rows.items[i]);
+                    return;
+                }
                 if (b.button != .left or ctx.target != w) return;
                 const i = self.rowAt(b.pos) orelse return;
                 const node = self.rows.items[i];
@@ -482,6 +613,11 @@ pub const TreeView = struct {
             },
             .enter => {
                 self.on_activate.call(self);
+                ctx.handle();
+            },
+            .numpad_multiply => {
+                _ = self.expandAll(node, .{});
+                self.scrollTo(node);
                 ctx.handle();
             },
             else => {},
@@ -623,7 +759,7 @@ pub const TreeView = struct {
                 if (!node.hasChildren()) return false;
                 self.setExpanded(node, false);
             },
-            .scroll_into_view => self.reveal(node),
+            .scroll_into_view => self.scrollTo(node),
             else => return false,
         }
         return true;

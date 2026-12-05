@@ -786,3 +786,70 @@ test "icons in tool bars, menus, tabs and list rows" {
     try expectEqual(3 + 3, pathCount(pop2));
     f.press(.escape, .{});
 }
+
+test "tree view: expand all, collapse all, reveal, insert, right click selects" {
+    var f: Fixture = .{};
+    try f.init(400, 400);
+    defer f.deinit();
+    var lazy: Lazy = .{};
+    var count: Count = .{};
+    const tv = try controls.TreeView.create(gpa, .{ .on_expand = .of(Lazy, &lazy, Lazy.onExpand), .on_select = .of(Count, &count, Count.tree) });
+    f.ui.setRoot(tv.widget());
+    const a = try tv.add(null, "a");
+    const a1 = try tv.add(a, "a1");
+    const a1x = try tv.add(a1, "a1x");
+    const b = try tv.add(null, "b");
+    b.lazy = true;
+    try expectEqual(2, tv.visibleRows().len);
+
+    // Everything opens, lazy nodes fill themselves, the selection stays.
+    tv.select(null);
+    try expectEqual(3, tv.expandAll(null, .{}));
+    try expectEqual(1, lazy.filled);
+    try expectEqual(6, tv.visibleRows().len); // a, a1, a1x, b, loaded 1, loaded 2
+    try expect(tv.selected == null);
+
+    // Collapse all: every node, and a hidden selection moves up to the row showing it.
+    tv.select(a1x);
+    const before = count.n;
+    tv.collapseAll(null);
+    try expectEqual(2, tv.visibleRows().len);
+    try expect(!a1.expanded);
+    try expect(tv.selected == a);
+    try expectEqual(before + 1, count.n);
+
+    // Limits: depth 0 opens only the starting node; max_nodes stops early.
+    try expectEqual(1, tv.expandAll(a, .{ .max_depth = 0 }));
+    try expect(a.expanded and !a1.expanded);
+    tv.collapseAll(a);
+    try expectEqual(1, tv.expandAll(null, .{ .max_nodes = 1 }));
+    try expect(a.expanded and !b.expanded);
+    tv.collapseAll(null);
+
+    // Reveal opens the ancestors without selecting.
+    tv.reveal(a1x);
+    try expect(a.expanded and a1.expanded);
+    try expect(tv.selected == a);
+    try expect(tv.shownAncestor(a1x) == a1x);
+    tv.collapseAll(null);
+    try expect(tv.shownAncestor(a1x) == a);
+
+    // Insert keeps a position; out-of-range appends.
+    const first = try tv.insert(null, 0, "0");
+    _ = try tv.insert(null, 99, "z");
+    try expect(tv.childrenOf(null)[0] == first);
+    try expectEqualStrings("z", tv.childrenOf(null)[3].text);
+
+    // Numpad * opens the selected subtree.
+    tv.select(a);
+    f.ui.setFocus(tv.widget());
+    f.press(.numpad_multiply, .{});
+    try expect(a.expanded and a1.expanded);
+
+    // A right click selects the row under the pointer.
+    f.layout();
+    const bounds = tv.base.absoluteBounds();
+    const rh = f.ui.theme.list_row_height;
+    f.clickButton(bounds.x + 80, bounds.y + 4 + rh * 0.5, .right); // row 0: "0"
+    try expect(tv.selected == first);
+}

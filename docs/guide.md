@@ -532,6 +532,24 @@ it with `setSelected` and `setItems`.
 `setExpanded` opens it. A node marked `lazy` calls `on_expand` the first time it opens,
 so the app can add its children then.
 
+- **Building:** `add` appends, `insert(parent, index, text)` puts a node at a position (to
+  keep a sorted tree sorted as items appear), `remove`, `clearChildren` and `clear` take
+  nodes away, and `setText` and `setIcon` change one. `childrenOf(parent)` lists a level.
+  `tag` is the node's slot for the app's own id.
+- **Expand and collapse all:** `expandAll(node, limit)` opens a node and everything under it
+  (null: the whole tree), filling lazy nodes through `on_expand` as it goes.
+  `ExpandLimit{ .max_depth, .max_nodes }` bounds it, for trees that load from disk.
+  `collapseAll(node)` closes a subtree, or the whole tree. A selection that it hides moves
+  up to the row still showing it, and `on_select` fires. Numpad `*` expands the selected
+  subtree.
+- **Showing a node:** `select(node)` opens its ancestors, selects it and scrolls to it,
+  without calling `on_select`. `reveal(node)` does the same without selecting.
+  `shownAncestor(node)` is the row that shows a node: the node itself, or its topmost
+  collapsed ancestor. Use it to highlight something that may be inside a collapsed branch
+  without opening the branch.
+- **Context menus:** a right click selects the row under the pointer first. A
+  `ContextMenu` attached to the tree then acts on `tree.selected`.
+
 ### Picture galleries: TileView
 
 `TileView` is a virtualized grid of picture tiles, each an image with an optional caption.
