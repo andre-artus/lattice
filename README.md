@@ -6,6 +6,7 @@ macOS and Linux backends can be added later. No dependencies.
 **Documentation:** [docs/guide.md](docs/guide.md) is the usage guide (app structure,
 ownership, layout, callbacks, every control), and
 [docs/limitations.md](docs/limitations.md) lists what lattice doesn't do yet.
+[docs/principles.md](docs/principles.md) states the design rules lattice follows.
 `zig build docs` generates the API reference into `zig-out/docs`; serve it with
 `python -m http.server -d zig-out/docs` and open http://localhost:8000.
 
