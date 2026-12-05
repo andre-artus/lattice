@@ -704,7 +704,7 @@ The other pieces:
   `cm.destroy()` after the widgets that use it.
 - **Tooltips:** `w.setTooltip("Saves the file (Ctrl+S)")`.
 - **Icons:** small SVG drawings that lattice draws itself, in the colour of the
-  control's state; `lt.icons` has 42 built-in ones, and `lt.Icon.fromSvg(@embedFile(…))`
+  control's state; `lt.icons` has 43 built-in ones, and `lt.Icon.fromSvg(@embedFile(…))`
   makes your own. See [icons.md](icons.md) for the SVG subset, states and sizes.
   - `Button.Options.icon` draws an icon before the text. With no text, it makes a square
     icon button; give that a tooltip, which also becomes its accessible name.

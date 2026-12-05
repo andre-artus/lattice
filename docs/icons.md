@@ -10,8 +10,8 @@ your own icons, and the ideas for a fuller icon system later.
 - An `lt.Icon` is SVG text: `lt.Icon.fromSvg(@embedFile("icons/sync.svg"))`. The text must
   outlive every window that draws it, so embed it or keep it in static memory. Each `Ui`
   parses an icon the first time it draws it and keeps the result.
-- `lt.icons` has 42 built-in icons:
-  - **Navigation:** up, back, forward, home, refresh, search, filter.
+- `lt.icons` has 43 built-in icons:
+  - **Navigation:** up, down, back, forward, home, refresh, search, filter.
   - **Files:** folder, folder_open, page, new, open, save, picture.
   - **Editing:** cut, copy, paste, undo, redo, delete, edit.
   - **Basic actions:** add, remove, clear, close, check.

@@ -38,6 +38,7 @@ fn builtin(comptime name: []const u8) Icon {
 /// The built-in icons: 16-unit drawings with 1-unit strokes, sharp at 16 DIPs.
 pub const icons = struct {
     pub const up = builtin("up");
+    pub const down = builtin("down");
     pub const back = builtin("back");
     pub const forward = builtin("forward");
     pub const refresh = builtin("refresh");
