@@ -185,6 +185,24 @@ and time pickers.
     whose cells may be empty say `.editor = .date` or `.time`. `Column.time_step` sets the
     list's spacing.
 
+- Images, galleries and SVG (see [docs/design/images-and-tiles.md](docs/design/images-and-tiles.md)):
+  - `gfx.Image`, `Canvas.drawImage`, and thread-safe `Platform.postToUi` for results from
+    worker threads.
+  - `FlowPanel`, a wrapping container, and `TileView`, a virtualized grid of picture tiles
+    (captions, selection, keyboard walk, tile size).
+  - The optional `lattice_svg` module, drawn by qwire: `ThumbnailLoader` (thumbnails on
+    worker threads, cached across themes and sizes) and `SvgView` (one SVG as vectors,
+    loaded on a worker, zoom and pan, a host theme and background, and qwire's
+    diagnostics kept for the app).
+- App services:
+  - A window icon from the exe's resources, and files dropped from Explorer
+    (`Ui.on_files_dropped`).
+  - `Platform.watchDirectory`: a folder (or tree) changed, debounced, on the UI thread.
+  - `Ui.on_unhandled_input` for keys and mouse buttons no widget used, and
+    `Ui.on_theme_changed` when light and dark switch.
+  - Icons from the system icon font (`lt.icons`) in buttons (icon-only too), text boxes
+    (leading icon, clear button) and tree nodes.
+
 ## Use
 
 ```

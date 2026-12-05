@@ -199,7 +199,10 @@ new one. Widgets repaint by themselves. The hook is for colours the app chooses 
 such as a viewer's stylesheet or its thumbnails.
 
 `platform.run()` blocks until the last window closes or `platform.quit()` is called.
-To close a window from code, call `ui.window.?.close()`.
+To close a window from code, call `ui.window.?.close()`. `ui.on_close_requested` runs
+first when the user closes the window (set the `*bool` it gets to keep the window open,
+for example to ask about unsaved work); it is also the place to save settings such as
+the window size. `ui.on_closed` runs once the window is gone.
 
 **Units.** All sizes and positions are DIPs (device-independent pixels, 1/96 inch) as
 `f32`. lattice scales them to each monitor's DPI and redraws when the window moves to a
@@ -809,7 +812,8 @@ fonts that controls draw with. Read it when your own drawing should match, for e
 
 Some controls take their own colors or styles: `Label.color`, `Label.style`,
 `Label.variant` (body, body_strong, caption, subtitle, title, muted) and `Button.variant` (standard, accent,
-subtle).
+subtle). They can change later: `label.setColor(c)`, `panel.setBackground(c)` and
+`panel.setBorder(c)`, with null going back to the theme's colour.
 
 Custom themes are not supported yet. Lattice replaces `ui.theme` with the light or dark
 preset whenever the mode or the system theme changes, so edits to it don't last.
