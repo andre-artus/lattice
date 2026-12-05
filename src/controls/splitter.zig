@@ -107,9 +107,17 @@ pub const Splitter = struct {
         w.gpa.destroy(w.as(Splitter));
     }
 
+    /// The one pane showing when the other is hidden (`setVisible(false)`), else null.
+    fn onlyPane(self: *const Splitter) ?*Widget {
+        if (!self.first.flags.visible) return self.second;
+        if (!self.second.flags.visible) return self.first;
+        return null;
+    }
+
     fn measure(w: *Widget, ui: *Ui, available: gfx.Size) gfx.Size {
         const self = w.as(Splitter);
         _ = self.divider.base.measure(ui, available);
+        if (self.onlyPane()) |p| return p.measure(ui, available);
         const a = self.first.measure(ui, available);
         const b = self.second.measure(ui, available);
         return switch (self.axis) {
@@ -122,6 +130,12 @@ pub const Splitter = struct {
         const self = w.as(Splitter);
         const total = if (self.axis == .horizontal) r.w else r.h;
         self.span = @max(0, total - divider_size);
+        // A hidden pane gives the other all the space, and there's no divider to drag.
+        if (self.onlyPane()) |p| {
+            self.divider.base.arrange(ui, .{ .x = r.x, .y = r.y, .w = 0, .h = 0 });
+            p.arrange(ui, r);
+            return;
+        }
         const f = self.firstSize();
         const s = self.span - f;
         switch (self.axis) {

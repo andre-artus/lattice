@@ -273,6 +273,15 @@ test "splitter: dragging the divider resizes the panes" {
     sp.setFirstSize(10_000);
     f.layout();
     try expectEqual(@as(f32, 600 - 6 - 48), left.base.bounds.w);
+    // A hidden pane leaves all the space to the other one, with no divider.
+    left.base.setVisible(false);
+    f.layout();
+    try expectEqual(@as(f32, 0), right.base.bounds.x);
+    try expectEqual(@as(f32, 600), right.base.bounds.w);
+    try expectEqual(@as(f32, 0), sp.divider.base.bounds.w);
+    left.base.setVisible(true);
+    f.layout();
+    try expectEqual(@as(f32, 600 - 6 - 48), left.base.bounds.w);
 }
 
 const Lazy = struct {

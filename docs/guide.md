@@ -316,7 +316,7 @@ Other containers:
 - **`Panel`** is a plain background, or a raised card with `.variant = .card`.
 - **`ScrollView`** (`.content = w`) scrolls a single child.
 - **`GroupBox`** is a captioned frame.
-- **`Splitter`** is two panes with a draggable bar.
+- **`Splitter`** is two panes with a draggable bar. Hide a pane (`setVisible(false)`) and the other takes all the space, with no bar: a sidebar toggle.
 - **`TabView`** holds pages.
 - **`StatusBar`** and **`ToolBar`** are horizontal bars.
 
