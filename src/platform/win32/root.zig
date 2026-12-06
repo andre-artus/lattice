@@ -650,3 +650,36 @@ test "drawImage uploads once, and again after a device loss" {
         if (round == 0) p.deviceLost(); // the next round's canvas sees a new generation
     }
 }
+
+test "WM_LBUTTONUP ReleaseCapture does not emit spurious capture_lost before pointer_up" {
+    var p: Platform = undefined;
+    try p.init(std.testing.allocator, std.testing.io, .{ .software = true });
+    defer p.deinit();
+    const Log = struct {
+        downs: usize = 0,
+        ups: usize = 0,
+        capture_losses: usize = 0,
+        fn on(self: *@This(), _: *Window, e: Event) void {
+            switch (e) {
+                .pointer_down => self.downs += 1,
+                .pointer_up => self.ups += 1,
+                .capture_lost => self.capture_losses += 1,
+                else => {},
+            }
+        }
+    };
+    var log: Log = .{};
+    const w = try Window.create(&p, .{ .width = 200, .height = 100 }, .of(Log, &log, Log.on));
+    defer w.destroy();
+    const hwnd = w.hwnd.?;
+    // Normal mouse click: SetCapture on down, ReleaseCapture on up must NOT emit capture_lost.
+    _ = window.wndProc(hwnd, u.WM_LBUTTONDOWN, 0, 0);
+    _ = window.wndProc(hwnd, u.WM_LBUTTONUP, 0, 0);
+    try std.testing.expectEqual(@as(usize, 1), log.downs);
+    try std.testing.expectEqual(@as(usize, 1), log.ups);
+    try std.testing.expectEqual(@as(usize, 0), log.capture_losses);
+    // External WM_CAPTURECHANGED while a button is held MUST emit capture_lost.
+    _ = window.wndProc(hwnd, u.WM_LBUTTONDOWN, 0, 0);
+    _ = window.wndProc(hwnd, u.WM_CAPTURECHANGED, 0, 0);
+    try std.testing.expectEqual(@as(usize, 1), log.capture_losses);
+}

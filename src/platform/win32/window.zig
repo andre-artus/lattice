@@ -39,6 +39,8 @@ pub const Window = struct {
     owner: ?*Window = null,
     cursor: event.Cursor = .arrow,
     buttons: event.Buttons = .{},
+    /// Suppresses the synchronous WM_CAPTURECHANGED triggered by our own ReleaseCapture().
+    releasing_capture: bool = false,
     tracking_leave: bool = false,
     high_surrogate: u16 = 0,
     dark: bool = false,
@@ -772,12 +774,18 @@ pub const Window = struct {
             u.WM_LBUTTONUP, u.WM_RBUTTONUP, u.WM_MBUTTONUP, u.WM_XBUTTONUP => {
                 const b = mouseButton(msg, wp);
                 self.buttons.set(b, false);
-                if (!self.buttons.any()) _ = u.ReleaseCapture();
+                // ReleaseCapture() synchronously sends WM_CAPTURECHANGED(lParam=0); don't emit a
+                // spurious `.capture_lost` before `.pointer_up` (which would cancel Button clicks).
+                if (!self.buttons.any()) {
+                    self.releasing_capture = true;
+                    defer self.releasing_capture = false;
+                    _ = u.ReleaseCapture();
+                }
                 self.send(.{ .pointer_up = .{ .pos = self.dipPoint(u.xParam(lp), u.yParam(lp)), .button = b, .mods = keys.mods() } });
                 return if (msg == u.WM_XBUTTONUP) 1 else 0;
             },
             u.WM_CAPTURECHANGED => {
-                if (lp != @as(isize, @bitCast(@intFromPtr(hwnd)))) {
+                if (!self.releasing_capture and lp != @as(isize, @bitCast(@intFromPtr(hwnd)))) {
                     self.buttons = .{};
                     self.send(.capture_lost);
                 }
