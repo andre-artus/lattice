@@ -192,9 +192,9 @@ and time pickers.
   - `FlowPanel`, a wrapping container, and `TileView`, a virtualized grid of picture tiles
     (captions, selection, keyboard walk, tile size).
   - The optional `lattice_svg` module, drawn by qwire: `ThumbnailLoader` (thumbnails on
-    worker threads, cached across themes and sizes) and `SvgView` (one SVG as vectors,
-    loaded on a worker, zoom and pan, a host theme and background, and qwire's
-    diagnostics kept for the app).
+    background `std.Io` workers, cached across themes and sizes) and `SvgView` (one SVG as
+    vectors, loaded via `io.concurrent`, zoom and pan, a host theme and background, and
+    qwire's diagnostics kept for the app).
 - App services:
   - A window icon from the exe's resources, and files dropped from Explorer
     (`Ui.on_files_dropped`).
@@ -252,7 +252,7 @@ src/controls/                label, button, checkbox, panel, stack, grid, textbo
                              scrollbar, scrollview, listbox, combobox, datepicker, timepicker,
                              ...; tests*.zig
 src/svg/                     lattice_svg (optional, needs qwire): thumbnails.zig
-                             (ThumbnailLoader), view.zig (SvgView), sync.zig, tests.zig
+                             (ThumbnailLoader), view.zig (SvgView), tests.zig
 src/controls/datagrid/       source.zig (DataSource, formatting, parsing), view.zig (sorting,
                              grouping), selection.zig, tsv.zig, grid.zig
 examples/counter.zig, hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig, tiles.zig,

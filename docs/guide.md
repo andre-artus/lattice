@@ -123,13 +123,13 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     return root.widget();
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var gpa_state: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa_state.deinit();
     const gpa = gpa_state.allocator();
 
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{});
+    try platform.init(gpa, init.io, .{});
     defer platform.deinit();
 
     var app: App = .{};
@@ -152,7 +152,8 @@ An app has three objects, which are created in this order and torn down in rever
 
 1. **`lt.Platform`** is the backend: the event loop, the native services (clipboard,
    dialogs, locale, the clock) and the GPU device. Make one per process, and set it up
-   in place with `init`, because it must not move.
+   in place with `init(gpa, init.io, opts)`, because it must not move. Its `std.Io`
+   instance backs `postToUi`, `watchDirectory`, and internal synchronization.
 2. **`lt.Ui`** is one top-level window with its widget tree, focus, theme and timers.
    `Ui.create(gpa, &platform, opts)` opens it hidden, and `ui.show()` shows it. A second
    window is another `Ui` on the same platform. `ui.destroy()` frees the window and the
@@ -384,10 +385,11 @@ defer app.watch.destroy();
 
 ### Work on other threads
 
-Widgets belong to the UI thread (the one that runs `platform.run()`). A worker thread
-hands its result back with `platform.postToUi(task)`, which may be called from any
-thread. The task runs on the UI thread during the next turn of the message loop, in the
-order tasks were posted, even when no window is open:
+Widgets belong to the UI thread (the one that runs `platform.run()`). Spawn background
+work with `init.io.concurrent` (avoid `io.async` for blocking work, as it may run inline
+on the UI thread) and hand results back with `platform.postToUi(task)`, which may be
+called from any thread. The task runs on the UI thread during the next turn of the
+message loop, in the order tasks were posted, even when no window is open:
 
 ```zig
 fn worker(app: *App) void {
@@ -598,7 +600,7 @@ does this for 10,000 tiles.
 The optional `lattice_svg` module draws SVG with [qwire](../../qwire) (Windows only). Ask
 for it with the build option `.svg = true` (see the README) and import `lattice_svg`.
 
-**`ThumbnailLoader`** renders thumbnails on worker threads and caches them as `lt.Image`s,
+**`ThumbnailLoader`** renders thumbnails on background `std.Io` workers (`std.Io.Group.concurrent`) and caches them as `lt.Image`s,
 so it can feed a `TileView` directly:
 
 ```zig
@@ -634,7 +636,7 @@ fn visible(self: *App, on_screen: lt.TileRange, prefetch: lt.TileRange) void {
   `loader.forgetFile(path)`.
 
 **`SvgView`** shows one SVG as vectors, sharp at any zoom. `view.load(io, path)` reads,
-parses and builds the file on a worker thread: the current picture stays until the new
+parses and builds the file on a background `std.Io` task (`io.concurrent`): the current picture stays until the new
 one is ready, a newer `load` supersedes one still running, and `on_load` reports the
 outcome (`pictureSize()`, or `failure` with the reason). `view.setBytes(markup)` shows
 markup at once. It fits the picture (`fit`, default `.contain`); the wheel zooms
@@ -880,7 +882,7 @@ testable with `zig build test`:
 test "Add increments the count" {
     if (lt.platform.backend != .headless) return error.SkipZigTest;
     var platform: lt.Platform = undefined;
-    try platform.init(std.testing.allocator, .{});
+    try platform.init(std.testing.allocator, std.testing.io, .{});
     defer platform.deinit();
     const ui = try lt.Ui.create(std.testing.allocator, &platform, .{
         .window = .{ .width = 400, .height = 300 },

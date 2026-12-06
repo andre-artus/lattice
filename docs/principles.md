@@ -52,8 +52,9 @@ principles that govern lattice. The [guide](guide.md) says how to use it, and
 - Retained text layouts are cached, and callers drop them when the text changes. Lists and tile
   views read their items on demand from the app's data (`Source.of`) instead of copying them.
 - Slow work (decoding thumbnails, loading an SVG, listing a folder, watching a directory) runs
-  on worker threads. Results come back to the UI thread through `Platform.postToUi`. A newer
-  request supersedes an older one, and destroying a control waits for its workers.
+  on background `std.Io` tasks (`io.concurrent`). Results come back to the UI thread through
+  `Platform.postToUi`. A newer request supersedes an older one, and destroying a control
+  cancels and awaits its tasks.
 
 ## 5. Never hide a problem from the app
 

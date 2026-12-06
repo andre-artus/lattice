@@ -154,12 +154,13 @@ unless the app binds them in `Options.keys`: a control doesn't decide what a key
 an app. `setTheme` replaces the UI's theme with a host one (copied), and `setBackground`
 paints behind the picture.
 
-As built: `load` reads, parses and builds on a worker thread (one per load, joined when
-its result is applied). A newer load sets the older one's cancel flag, so its build stops
-early and its result is dropped; destroying the view waits for running workers, since
-they share its qwire context. The old picture stays up meanwhile (or "Loading…" if
-there is none); showing the thumbnail in the meantime is a possible refinement.
-Diagnostics are not surfaced yet.
+As built: `load` reads, parses and builds on a background `std.Io` task (`io.concurrent`,
+returning a `std.Io.Future(void)` awaited when its result is applied). A newer load sets
+the older one's cancel flag, so its build stops early and its result is dropped; destroying
+the view cancels and awaits running tasks (`future.cancel(io)`), since they share its qwire
+context. The old picture stays up meanwhile (or "Loading…" if there is none); showing the
+thumbnail in the meantime is a possible refinement. Parse and build diagnostics are kept and
+surfaced via `diagnostics()` and `on_diagnostics`.
 
 ### ThumbnailLoader
 
@@ -178,9 +179,10 @@ request(key, pixel_w, pixel_h, theme, priority) ─┐
 As built: the probe posts the aspect ratio as soon as it has read the root tag. The
 loader's API is `request(path, w, h, priority, user)`, `get`, `retarget` (marks every
 pending request unwanted until requested again, and starts a cache epoch), `setTheme` and
-`on_ready(user)`. Workers wait on a condition variable and pick the most urgent job each
-time. Results go back through a mailbox object that outlives the loader if a drain task
-is still queued when it is destroyed.
+`on_ready(user)`. Workers run in a `std.Io.Group` (`group.concurrent`), wait on a
+`std.Io.Condition` guarded by `std.Io.Mutex`, and pick the most urgent job each time;
+`destroy()` cancels and awaits the group cleanly. Results go back through a mailbox object
+that outlives the loader if a drain task is still queued when it is destroyed.
 
 - The **key** is the path plus pixel size plus theme. Pixel size includes the DPI scale,
   so a DPI change makes new keys and old entries age out of the LRU.
