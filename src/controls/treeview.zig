@@ -6,8 +6,10 @@
 //!
 //! Keys: Up/Down, Home/End, Page Up/Down move; Right expands (or steps into the first child);
 //! Left collapses (or steps to the parent); numpad * expands the selected node and everything
-//! under it; Enter activates; typing jumps by prefix. A right click selects the row under the
-//! pointer before the context menu (if any) opens; `context_click` tells `on_select` so.
+//! under it; Enter activates (or toggles a branch when `on_activate` is unset); typing jumps by
+//! prefix. Double-clicking a branch toggles it; double-clicking a leaf calls `on_activate`. A
+//! right click selects the row under the pointer before the context menu (if any) opens;
+//! `context_click` tells `on_select` so.
 
 const std = @import("std");
 const gfx = @import("../gfx/root.zig");
@@ -88,7 +90,7 @@ pub const TreeView = struct {
     pub const Options = struct {
         /// The selected node changed; read `selected`.
         on_select: core.Callback(*TreeView) = .none,
-        /// Enter or a double click on a node.
+        /// Enter on a node, or a double click on a leaf (double-clicking a branch toggles it).
         on_activate: core.Callback(*TreeView) = .none,
         /// A node is about to show its children; fill a `lazy` node here.
         on_expand: core.Callback(*TreeView) = .none,
@@ -550,8 +552,11 @@ pub const TreeView = struct {
                 }
                 self.userSelect(node);
                 if (b.clicks == 2) {
-                    if (node.hasChildren()) self.setExpanded(node, !node.expanded);
-                    self.on_activate.call(self);
+                    if (node.hasChildren()) {
+                        self.setExpanded(node, !node.expanded);
+                    } else {
+                        self.on_activate.call(self);
+                    }
                 }
             },
             .wheel => |wh| {
@@ -619,7 +624,11 @@ pub const TreeView = struct {
                 ctx.handle();
             },
             .enter => {
-                self.on_activate.call(self);
+                if (self.on_activate.isSet()) {
+                    self.on_activate.call(self);
+                } else if (node.hasChildren()) {
+                    self.setExpanded(node, !node.expanded);
+                }
                 ctx.handle();
             },
             .numpad_multiply => {

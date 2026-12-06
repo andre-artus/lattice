@@ -555,6 +555,9 @@ so the app can add its children then.
   `shownAncestor(node)` is the row that shows a node: the node itself, or its topmost
   collapsed ancestor. Use it to highlight something that may be inside a collapsed branch
   without opening the branch.
+- **Expanding and activating:** clicking a chevron or double-clicking a branch row toggles
+  it without calling `on_activate`. Double-clicking a leaf calls `on_activate`. `Enter`
+  calls `on_activate` when set, or toggles a branch when `on_activate` is unset.
 - **Context menus:** a right click selects the row under the pointer first. A
   `ContextMenu` attached to the tree then acts on `tree.selected`. `on_select` runs for
   that selection too, with `tree.context_click` set: an app that opens what's selected

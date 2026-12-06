@@ -45,6 +45,11 @@ const Fixture = struct {
     fn click(self: *Fixture, x: f32, y: f32) void {
         self.clickButton(x, y, .left);
     }
+    fn dblClick(self: *Fixture, x: f32, y: f32) void {
+        self.click(x, y);
+        self.window().inject(.{ .pointer_down = .{ .pos = .{ .x = x, .y = y }, .button = .left, .mods = .{}, .clicks = 2 } });
+        self.window().inject(.{ .pointer_up = .{ .pos = .{ .x = x, .y = y }, .button = .left, .mods = .{} } });
+    }
     fn keyDown(self: *Fixture, key: platform.Key, mods: platform.Mods) void {
         self.window().inject(.{ .key_down = .{ .key = key, .mods = mods } });
     }
@@ -876,6 +881,81 @@ const SeenContext = struct {
         self.context = tv.context_click;
     }
 };
+
+test "tree view: double-click toggles branches without activating; leaves activate; Enter follows on_activate" {
+    var f: Fixture = .{};
+    try f.init(400, 400);
+    defer f.deinit();
+    var lazy: Lazy = .{};
+    const Act = struct {
+        branch_toggles: u32 = 0,
+        leaves: u32 = 0,
+        fn onActivate(self: *@This(), tv: *controls.TreeView) void {
+            const n = tv.selected orelse return;
+            if (n.hasChildren()) {
+                tv.setExpanded(n, !n.expanded);
+                self.branch_toggles += 1;
+            } else {
+                self.leaves += 1;
+            }
+        }
+    };
+    var act: Act = .{};
+    const tv = try controls.TreeView.create(gpa, .{
+        .on_expand = .of(Lazy, &lazy, Lazy.onExpand),
+        .on_activate = .of(Act, &act, Act.onActivate),
+    });
+    f.ui.setRoot(tv.widget());
+    const docs = try tv.add(null, "Documents");
+    const report = try tv.add(docs, "report.txt");
+    const pics = try tv.add(null, "Pictures");
+    pics.lazy = true;
+    f.layout();
+
+    const bounds = tv.base.absoluteBounds();
+    const rh = f.ui.theme.list_row_height;
+
+    // Double-clicking a branch expands it once (does not also call on_activate and undo it).
+    f.dblClick(bounds.x + 80, bounds.y + 4 + rh * 0.5); // row 0: Documents
+    try expect(docs.expanded);
+    try expectEqual(@as(u32, 0), act.branch_toggles);
+    try expectEqual(@as(usize, 3), tv.visibleRows().len);
+
+    // Double-clicking a leaf activates it.
+    f.dblClick(bounds.x + 80, bounds.y + 4 + rh * 1.5); // row 1: report.txt
+    try expect(tv.selected == report);
+    try expectEqual(@as(u32, 1), act.leaves);
+
+    // Double-clicking an expanded branch collapses it once.
+    f.dblClick(bounds.x + 80, bounds.y + 4 + rh * 0.5); // row 0: Documents
+    try expect(!docs.expanded);
+    try expectEqual(@as(u32, 0), act.branch_toggles);
+
+    // Double-clicking a lazy branch fills and expands it once.
+    f.dblClick(bounds.x + 80, bounds.y + 4 + rh * 1.5); // row 1: Pictures
+    try expect(pics.expanded);
+    try expectEqual(@as(u32, 1), lazy.filled);
+    try expectEqual(@as(u32, 0), act.branch_toggles);
+    try expectEqual(@as(usize, 4), tv.visibleRows().len);
+
+    // Enter still invokes on_activate when set (for both branches and leaves).
+    tv.select(docs);
+    f.ui.setFocus(tv.widget());
+    f.press(.enter, .{});
+    try expect(docs.expanded);
+    try expectEqual(@as(u32, 1), act.branch_toggles);
+    tv.select(report);
+    f.press(.enter, .{});
+    try expectEqual(@as(u32, 2), act.leaves);
+
+    // When on_activate is unset, Enter toggles a branch on its own.
+    tv.on_activate = .none;
+    tv.select(docs);
+    f.press(.enter, .{});
+    try expect(!docs.expanded);
+    f.press(.enter, .{});
+    try expect(docs.expanded);
+}
 
 test "icon view: size, colour by tone or override, disabled, description" {
     var f: Fixture = .{};
