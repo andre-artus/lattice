@@ -23,7 +23,7 @@ const Fixture = struct {
 
     fn init(self: *Fixture, w: f32, h: f32) !void {
         if (platform.backend != .headless) return error.SkipZigTest;
-        try self.platform.init(gpa, .{});
+        try self.platform.init(gpa, std.testing.io, .{});
         errdefer self.platform.deinit();
         self.ui = try Ui.create(gpa, &self.platform, .{ .window = .{ .width = w, .height = h }, .theme_mode = .light });
     }
@@ -1005,7 +1005,7 @@ test "icon view: size, colour by tone or override, disabled, description" {
 test "window placement: given at creation, read back, set again" {
     if (platform.backend != .headless) return error.SkipZigTest;
     var p: platform.Platform = undefined;
-    try p.init(gpa, .{});
+    try p.init(gpa, std.testing.io, .{});
     defer p.deinit();
     const saved: platform.WindowPlacement = .{ .x = 40, .y = 60, .width = 900, .height = 700, .maximized = true };
     const ui = try Ui.create(gpa, &p, .{ .window = .{ .width = 300, .height = 200, .placement = saved }, .theme_mode = .light });
@@ -1172,7 +1172,7 @@ test "safety: button destroying itself on click, Ui.runPosted destroying Ui, Tre
     {
         if (platform.backend != .headless) return error.SkipZigTest;
         var p: platform.Platform = undefined;
-        try p.init(gpa, .{});
+        try p.init(gpa, std.testing.io, .{});
         defer p.deinit();
         const ui = try Ui.create(gpa, &p, .{ .window = .{ .width = 200, .height = 100 }, .theme_mode = .light });
         const Teardown = struct {

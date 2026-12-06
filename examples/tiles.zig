@@ -194,13 +194,13 @@ fn hsv(h: f32, s: f32, v: f32) [3]f32 {
     return .{ rgb[0] + m, rgb[1] + m, rgb[2] + m };
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var gpa_state: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa_state.deinit();
     const gpa = gpa_state.allocator();
 
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{});
+    try platform.init(gpa, init.io, .{});
     defer platform.deinit();
 
     const images = try gpa.alloc(?*lt.Image, tile_count);
@@ -236,9 +236,9 @@ pub fn main() !void {
     app.ui.setRoot(root.widget());
     app.updateStatus();
 
-    const thread = try std.Thread.spawn(.{}, App.worker, .{&app});
+    var worker = try init.io.concurrent(App.worker, .{&app});
     app.ui.show();
     platform.run();
     app.stop.store(true, .release);
-    thread.join();
+    worker.await(init.io);
 }

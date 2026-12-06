@@ -73,7 +73,7 @@ const Fixture = struct {
         if (platform.backend != .headless) return error.SkipZigTest;
         self.rows = .{ .count = count };
         self.log = .{};
-        try self.platform.init(gpa, .{});
+        try self.platform.init(gpa, std.testing.io, .{});
         errdefer self.platform.deinit();
         self.ui = try Ui.create(gpa, &self.platform, .{ .window = .{ .width = 600, .height = 400 }, .theme_mode = .light });
         errdefer self.ui.destroy();

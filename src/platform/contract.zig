@@ -28,7 +28,7 @@ const required = .{
 
 /// Fields the layers above read directly.
 const required_fields = .{
-    .{ "Platform", .{"text"} },
+    .{ "Platform", .{ "text", "io" } },
 };
 
 pub fn check(comptime Backend: type) void {

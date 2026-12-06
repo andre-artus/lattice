@@ -58,13 +58,13 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     return root.widget();
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var gpa_state: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa_state.deinit();
     const gpa = gpa_state.allocator();
 
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{});
+    try platform.init(gpa, init.io, .{});
     defer platform.deinit();
 
     var app: App = .{};

@@ -68,7 +68,7 @@ pub fn main(init: std.process.Init) !void {
 
     // ------------------------------------------------------------ paint
     var p: lattice.platform.Platform = undefined;
-    try p.init(gpa, .{});
+    try p.init(gpa, init.io, .{});
     defer p.deinit();
     const ui = try lattice.Ui.create(gpa, &p, .{ .window = .{ .width = 1920, .height = 1080 }, .theme_mode = .light });
     defer ui.destroy();

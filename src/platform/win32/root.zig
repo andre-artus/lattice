@@ -26,6 +26,7 @@ pub const DirWatch = watch.DirWatch(Platform);
 /// shared by every window, and the list of open windows.
 pub const Platform = struct {
     gpa: std.mem.Allocator,
+    io: std.Io,
     hinstance: u.HINSTANCE,
     d2d_factory: *d2d.Factory1,
     text: TextSystem,
@@ -40,7 +41,8 @@ pub const Platform = struct {
     device_losses: u32 = 0,
     /// Tasks posted from any thread (postToUi), run on the UI thread from `task_hwnd`'s
     /// message. `tasks_signalled`: a message is on its way, so posting needn't send another.
-    tasks_lock: base.SRWLOCK = .{},
+    // std.Io.Mutex replaces raw Win32 SRWLOCK.
+    tasks_lock: std.Io.Mutex = .init,
     tasks: std.ArrayList(event.Task) = .empty,
     tasks_signalled: bool = false,
     /// A message-only window that receives the "tasks posted" message, so tasks run even
@@ -80,7 +82,7 @@ pub const Platform = struct {
     };
 
     /// Sets up the platform in place (windows keep a pointer to it, so it must not move).
-    pub fn init(self: *Platform, gpa: std.mem.Allocator, opts: InitOptions) !void {
+    pub fn init(self: *Platform, gpa: std.mem.Allocator, io: std.Io, opts: InitOptions) !void {
         // Fails harmlessly when the manifest already set per-monitor awareness.
         _ = u.SetProcessDpiAwarenessContext(u.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         const com = base.succeeded(base.CoInitializeEx(null, base.COINIT_APARTMENTTHREADED | base.COINIT_DISABLE_OLE1DDE));
@@ -113,6 +115,7 @@ pub const Platform = struct {
         errdefer text_system.deinit();
         self.* = .{
             .gpa = gpa,
+            .io = io,
             .hinstance = hinstance,
             .d2d_factory = factory,
             .text = text_system,
@@ -129,8 +132,8 @@ pub const Platform = struct {
     /// as std's DebugAllocator and smp_allocator are). Tasks still queued when the platform
     /// is deinitialised are dropped without running.
     pub fn postToUi(self: *Platform, task: event.Task) !void {
-        base.AcquireSRWLockExclusive(&self.tasks_lock);
-        defer base.ReleaseSRWLockExclusive(&self.tasks_lock);
+        self.tasks_lock.lockUncancelable(self.io);
+        defer self.tasks_lock.unlock(self.io);
         try self.tasks.append(self.gpa, task);
         if (self.tasks_signalled) return;
         if (u.PostMessageW(self.task_hwnd.?, WM_TASKS, 0, 0) == 0) {
@@ -149,11 +152,11 @@ pub const Platform = struct {
 
     /// Runs the posted tasks (the task window's message does this).
     pub fn runPostedTasks(self: *Platform) void {
-        base.AcquireSRWLockExclusive(&self.tasks_lock);
+        self.tasks_lock.lockUncancelable(self.io);
         var batch = self.tasks;
         self.tasks = .empty;
         self.tasks_signalled = false;
-        base.ReleaseSRWLockExclusive(&self.tasks_lock);
+        self.tasks_lock.unlock(self.io);
         defer batch.deinit(self.gpa);
         for (batch.items) |t| t.run();
     }
@@ -516,7 +519,7 @@ test {
 
 test "GPU device can be lost and recreated" {
     var p: Platform = undefined;
-    try p.init(std.testing.allocator, .{ .software = true });
+    try p.init(std.testing.allocator, std.testing.io, .{ .software = true });
     defer p.deinit();
     const dev = try p.gpu();
     _ = dev;
@@ -527,7 +530,7 @@ test "GPU device can be lost and recreated" {
 
 test "repeated device losses switch to software rendering" {
     var p: Platform = undefined;
-    try p.init(std.testing.allocator, .{});
+    try p.init(std.testing.allocator, std.testing.io, .{});
     defer p.deinit();
     for (0..Platform.max_device_losses) |_| {
         _ = p.gpu() catch {};
@@ -586,8 +589,9 @@ test "locale and local time come back sane" {
 }
 
 test "postToUi runs tasks from other threads on the UI thread, in order" {
+    const io = std.testing.io;
     var p: Platform = undefined;
-    try p.init(std.testing.allocator, .{ .software = true });
+    try p.init(std.testing.allocator, io, .{ .software = true });
     defer p.deinit();
     const Count = struct {
         n: usize = 0,
@@ -602,9 +606,9 @@ test "postToUi runs tasks from other threads on the UI thread, in order" {
         }
     };
     var count: Count = .{ .ui = std.Thread.getCurrentId() };
-    var threads: [4]std.Thread = undefined;
-    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Count.worker, .{ &p, &count });
-    for (threads) |t| t.join();
+    var group: std.Io.Group = .init;
+    for (0..4) |_| try group.concurrent(io, Count.worker, .{ &p, &count });
+    group.await(io) catch {};
     // Pump this thread's messages: the task window's message runs the queue.
     var msg: u.MSG = undefined;
     var spins: usize = 0;
@@ -618,7 +622,7 @@ test "postToUi runs tasks from other threads on the UI thread, in order" {
 test "drawImage uploads once, and again after a device loss" {
     const Image = @import("../../gfx/image.zig").Image;
     var p: Platform = undefined;
-    try p.init(std.testing.allocator, .{ .software = true });
+    try p.init(std.testing.allocator, std.testing.io, .{ .software = true });
     defer p.deinit();
     const img = try Image.filled(std.testing.allocator, 8, 4, .{ 0, 0, 255, 255 });
     defer img.release();

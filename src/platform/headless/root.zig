@@ -45,6 +45,7 @@ pub const DirWatch = struct {
 
 pub const Platform = struct {
     gpa: std.mem.Allocator,
+    io: std.Io,
     text: TextSystem,
     windows: std.ArrayList(*Window) = .empty,
     dark: bool = false,
@@ -61,7 +62,8 @@ pub const Platform = struct {
     next_message: event.MessageResult = .ok,
     messages_shown: usize = 0,
     /// Tasks posted from any thread; run by `run` or `runPostedTasks`.
-    tasks_lock: std.atomic.Mutex = .unlocked,
+    // std.Io.Mutex replaces spin-wait atomic Mutex.
+    tasks_lock: std.Io.Mutex = .init,
     tasks: std.ArrayList(event.Task) = .empty,
     /// Open folder watches, for tests to `trigger`.
     watches: std.ArrayList(*DirWatch) = .empty,
@@ -71,9 +73,9 @@ pub const Platform = struct {
         software: bool = false,
     };
 
-    pub fn init(self: *Platform, gpa: std.mem.Allocator, opts: InitOptions) !void {
+    pub fn init(self: *Platform, gpa: std.mem.Allocator, io: std.Io, opts: InitOptions) !void {
         _ = opts;
-        self.* = .{ .gpa = gpa, .text = try TextSystem.init(gpa) };
+        self.* = .{ .gpa = gpa, .io = io, .text = try TextSystem.init(gpa) };
     }
     pub fn deinit(self: *Platform) void {
         while (self.windows.getLastOrNull()) |w| w.destroy();
@@ -105,8 +107,8 @@ pub const Platform = struct {
     /// Queues `task` for the UI thread (any thread may call this); `run` and
     /// `runPostedTasks` run the queue.
     pub fn postToUi(self: *Platform, task: event.Task) !void {
-        self.lockTasks();
-        defer self.tasks_lock.unlock();
+        self.tasks_lock.lockUncancelable(self.io);
+        defer self.tasks_lock.unlock(self.io);
         try self.tasks.append(self.gpa, task);
     }
 
@@ -123,16 +125,12 @@ pub const Platform = struct {
 
     /// Runs the queued tasks, in posting order (tests call this).
     pub fn runPostedTasks(self: *Platform) void {
-        self.lockTasks();
+        self.tasks_lock.lockUncancelable(self.io);
         var batch = self.tasks;
         self.tasks = .empty;
-        self.tasks_lock.unlock();
+        self.tasks_lock.unlock(self.io);
         defer batch.deinit(self.gpa);
         for (batch.items) |t| t.run();
-    }
-
-    fn lockTasks(self: *Platform) void {
-        while (!self.tasks_lock.tryLock()) std.atomic.spinLoopHint();
     }
 
     pub fn messageBox(self: *Platform, owner: ?*Window, opts: event.MessageOptions) event.MessageResult {
@@ -737,7 +735,7 @@ test "window paints into a recording canvas" {
         }
     };
     var p: Platform = undefined;
-    try p.init(std.testing.allocator, .{});
+    try p.init(std.testing.allocator, std.testing.io, .{});
     defer p.deinit();
     var state: State = .{};
     const w = try Window.create(&p, .{ .width = 300, .height = 200, .min_width = 400 }, .of(State, &state, State.on));
@@ -752,8 +750,9 @@ test "window paints into a recording canvas" {
 }
 
 test "postToUi queues tasks from any thread; run executes them in order" {
+    const io = std.testing.io;
     var p: Platform = undefined;
-    try p.init(std.testing.allocator, .{});
+    try p.init(std.testing.allocator, io, .{});
     defer p.deinit();
     const Log = struct {
         n: std.atomic.Value(usize) = .init(0),
@@ -765,9 +764,9 @@ test "postToUi queues tasks from any thread; run executes them in order" {
         }
     };
     var log: Log = .{};
-    var threads: [4]std.Thread = undefined;
-    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Log.worker, .{ &p, &log });
-    for (threads) |t| t.join();
+    var group: std.Io.Group = .init;
+    for (0..4) |_| try group.concurrent(io, Log.worker, .{ &p, &log });
+    group.await(io) catch {};
     try std.testing.expectEqual(@as(usize, 0), log.n.load(.monotonic));
     p.run();
     try std.testing.expectEqual(@as(usize, 400), log.n.load(.monotonic));

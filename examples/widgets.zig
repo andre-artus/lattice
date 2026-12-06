@@ -110,13 +110,13 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     return root.widget();
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var dbg: std.heap.DebugAllocator(.{}) = .init;
     defer _ = dbg.deinit();
     const gpa = dbg.allocator();
 
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{});
+    try platform.init(gpa, init.io, .{});
     defer platform.deinit();
 
     var app: App = .{};

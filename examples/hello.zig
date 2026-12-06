@@ -290,13 +290,13 @@ const App = struct {
     }
 };
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var dbg: std.heap.DebugAllocator(.{}) = .init;
     defer _ = dbg.deinit();
     const gpa = dbg.allocator();
 
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{});
+    try platform.init(gpa, init.io, .{});
     defer platform.deinit();
 
     var app: App = .{ .gpa = gpa, .platform = &platform };
@@ -313,7 +313,7 @@ pub fn main() !void {
     }, .of(App, &app, App.onEvent));
     app.window = window;
     window.show();
-    const worker = try std.Thread.spawn(.{}, App.makePixels, .{&app});
-    defer worker.join();
+    var worker = try init.io.concurrent(App.makePixels, .{&app});
+    defer worker.await(init.io);
     platform.run();
 }

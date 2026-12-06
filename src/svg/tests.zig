@@ -71,7 +71,7 @@ test "thumbnails render on workers, fitted into their box, with a draft first wh
     var files = try Files.init();
     defer files.deinit();
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{ .software = true });
+    try platform.init(gpa, io, .{ .software = true });
     defer platform.deinit();
     var ready: Ready = .{};
     const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 2, .on_ready = .of(Ready, &ready, Ready.on) });
@@ -134,7 +134,7 @@ test "retargeted requests are dropped; the cache stays within its budget" {
     var files = try Files.init();
     defer files.deinit();
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{ .software = true });
+    try platform.init(gpa, io, .{ .software = true });
     defer platform.deinit();
     // Room for one 64 × 32 thumbnail (8 KB) only.
     const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 1, .budget_bytes = 10_000 });
@@ -179,7 +179,7 @@ test "theme switches and new sizes build from the cached document; forgetFile re
     var files = try Files.init();
     defer files.deinit();
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{ .software = true });
+    try platform.init(gpa, io, .{ .software = true });
     defer platform.deinit();
     const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 2 });
     defer loader.destroy();
@@ -223,7 +223,7 @@ test "the document cache keeps to its limit" {
     var files = try Files.init();
     defer files.deinit();
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{ .software = true });
+    try platform.init(gpa, io, .{ .software = true });
     defer platform.deinit();
     const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 1, .documents = 1 });
     defer loader.destroy();
@@ -259,7 +259,7 @@ test "destroying the loader with work in flight frees everything" {
     var files = try Files.init();
     defer files.deinit();
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{ .software = true });
+    try platform.init(gpa, io, .{ .software = true });
     defer platform.deinit();
     const loader = try ThumbnailLoader.create(gpa, &platform, io, .{ .workers = 3 });
     var b1: [512]u8 = undefined;
@@ -364,7 +364,7 @@ test "svg view loads on a worker; a newer load wins; failures say why" {
     var files = try Files.init();
     defer files.deinit();
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{ .software = true });
+    try platform.init(gpa, io, .{ .software = true });
     defer platform.deinit();
     var loads: Loads = .{};
     const view = try SvgView.create(gpa, .{ .platform = &platform, .on_load = .of(Loads, &loads, Loads.on) });
@@ -435,7 +435,7 @@ test "destroying an svg view with loads running frees them" {
     var files = try Files.init();
     defer files.deinit();
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{ .software = true });
+    try platform.init(gpa, io, .{ .software = true });
     defer platform.deinit();
     const view = try SvgView.create(gpa, .{ .platform = &platform });
     var b1: [512]u8 = undefined;

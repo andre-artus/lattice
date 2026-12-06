@@ -34,8 +34,9 @@ pub fn DirWatch(comptime Platform: type) type {
         debounce_ms: u32,
         change: HANDLE,
         stop: HANDLE,
-        thread: std.Thread,
-        /// Posted `fire` tasks that haven't run yet (UI thread only after the thread ends;
+        // Run the watcher loop on the platform's shared std.Io pool instead of a raw std.Thread.
+        future: std.Io.Future(void),
+        /// Posted `fire` tasks that haven't run yet (UI thread only after the task ends;
         /// atomic before).
         pending: std.atomic.Value(u32) = .init(0),
         stopped: bool = false,
@@ -54,15 +55,16 @@ pub fn DirWatch(comptime Platform: type) type {
             errdefer _ = CloseHandle(stop);
             const self = try p.gpa.create(Self);
             errdefer p.gpa.destroy(self);
-            self.* = .{ .platform = p, .on_change = on_change, .debounce_ms = opts.debounce_ms, .change = change, .stop = stop, .thread = undefined };
-            self.thread = try std.Thread.spawn(.{}, run, .{self});
+            self.* = .{ .platform = p, .on_change = on_change, .debounce_ms = opts.debounce_ms, .change = change, .stop = stop, .future = undefined };
+            self.future = try p.io.concurrent(run, .{self});
             return self;
         }
 
         /// Stops watching. No `on_change` runs after this, even one already queued.
         pub fn destroy(self: *Self) void {
+            // Signal `stop` before cancelling the Io future: WaitForMultipleObjects is not interrupted by Threaded.cancel.
             _ = SetEvent(self.stop);
-            self.thread.join();
+            self.future.cancel(self.platform.io);
             _ = FindCloseChangeNotification(self.change);
             _ = CloseHandle(self.stop);
             self.stopped = true;
@@ -104,7 +106,7 @@ test "a change in the folder runs the task on the UI thread, once per burst" {
     const u = @import("bindings/user32.zig");
     const io = std.testing.io;
     var p: Platform = undefined;
-    try p.init(std.testing.allocator, .{ .software = true });
+    try p.init(std.testing.allocator, io, .{ .software = true });
     defer p.deinit();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -35,7 +35,7 @@ const Fixture = struct {
 
     fn init(self: *Fixture) !void {
         if (platform.backend != .headless) return error.SkipZigTest;
-        try self.platform.init(gpa, .{});
+        try self.platform.init(gpa, std.testing.io, .{});
         errdefer self.platform.deinit();
         self.ui = try Ui.create(gpa, &self.platform, .{ .window = .{ .width = 500, .height = 400 }, .theme_mode = .light });
     }

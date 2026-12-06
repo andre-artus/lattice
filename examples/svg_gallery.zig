@@ -142,7 +142,7 @@ const App = struct {
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     var platform: lt.Platform = undefined;
-    try platform.init(gpa, .{});
+    try platform.init(gpa, init.io, .{});
     defer platform.deinit();
 
     var app: App = .{ .gpa = gpa, .io = init.io };
