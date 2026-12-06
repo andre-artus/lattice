@@ -224,8 +224,8 @@ pub const TabView = struct {
         const self = w.as(TabView);
         if (!ctx.isTargetOrBubble()) return;
         switch (e) {
-            .pointer_move => |m| if (ctx.target == w) {
-                const h = self.tabAt(m.pos);
+            .pointer_move => |m| {
+                const h = if (ctx.target == w) self.tabAt(m.pos) else null;
                 if (h != self.hot) {
                     self.hot = h;
                     w.invalidate();

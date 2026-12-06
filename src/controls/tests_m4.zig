@@ -1027,3 +1027,119 @@ test "menu: clear removes every item (submenus too) so a list can be rebuilt" {
     _ = try m.add(.{ .text = "c.md", .tag = 3 });
     try expectEqual(@as(usize, 3), m.items.items[0].tag);
 }
+
+test "menu: Up/Down wrap, empty menu doesn't panic, empty MenuBar click closes menu" {
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+    const bar = try controls.MenuBar.create(gpa, .{});
+    const file = try bar.addMenu("&File");
+    _ = try file.add(.{ .text = "One" });
+    _ = try file.add(.{ .text = "Two" });
+    _ = try file.add(.{ .text = "Three" });
+    const empty_m = try bar.addMenu("&Empty");
+    _ = empty_m;
+    const root = try controls.Stack.create(gpa, .{ .children = &.{bar.widget()} });
+    f.ui.setRoot(root.widget());
+    f.layout();
+
+    // Open File menu with keyboard (selects item 0).
+    f.press(.f, .{ .alt = true });
+    try expectEqual(@as(?usize, 0), bar.open);
+    const list = bar.controller.levels[0].list;
+    try expectEqual(@as(?usize, 0), list.hot);
+
+    // Down steps 0 -> 1 -> 2 -> wraps to 0.
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 1), list.hot);
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 2), list.hot);
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 0), list.hot);
+
+    // Up steps 0 -> wraps to 2 -> 1 -> 0.
+    f.press(.up, .{});
+    try expectEqual(@as(?usize, 2), list.hot);
+    f.press(.up, .{});
+    try expectEqual(@as(?usize, 1), list.hot);
+    f.press(.up, .{});
+    try expectEqual(@as(?usize, 0), list.hot);
+
+    // Clicking empty area of MenuBar closes the open menu.
+    const bb = bar.base.absoluteBounds();
+    f.click(bb.right() - 10, bb.y + bb.h / 2);
+    try expect(bar.open == null and !bar.active);
+
+    // Up/Down in an empty menu does not panic.
+    f.press(.e, .{ .alt = true });
+    try expectEqual(@as(?usize, 1), bar.open);
+    f.press(.down, .{});
+    f.press(.up, .{});
+    try expect(bar.controller.levels[0].list.hot == null);
+}
+
+test "ListBox.itemAt uses window coordinates; TabView and ListBox clear hover cleanly" {
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+    var items: [20][]const u8 = undefined;
+    var bufs: [20][12]u8 = undefined;
+    for (&items, &bufs, 0..) |*it, *st, i| it.* = try std.fmt.bufPrint(st, "item {d}", .{i});
+    const list = try controls.ListBox.create(gpa, .{ .items = &items, .layout = .{ .height = 168 } });
+    const tabs = try controls.TabView.create(gpa, .{ .pages = &.{
+        .{ .title = "First", .content = list.widget() },
+        .{ .title = "Second", .content = (try controls.Label.create(gpa, .{ .text = "Two" })).widget() },
+    } });
+    const root = try controls.Stack.create(gpa, .{
+        .children = &.{tabs.widget()},
+        .layout = .{ .padding = .{ .left = 40, .top = 50 } },
+    });
+    f.ui.setRoot(root.widget());
+    f.layout();
+
+    const lb = list.base.absoluteBounds();
+    try expect(lb.x >= 40 and lb.y >= 50);
+    try expectEqual(@as(?usize, 0), list.itemAt(.{ .x = lb.x + 20, .y = lb.y + 4 + 10 }));
+    try expectEqual(@as(?usize, 1), list.itemAt(.{ .x = lb.x + 20, .y = lb.y + 4 + 32 + 10 }));
+    try expectEqual(@as(?usize, null), list.itemAt(.{ .x = 10, .y = 10 }));
+
+    // Moving from a tab header into the page clears TabView.hot.
+    const tb = tabs.base.absoluteBounds();
+    f.move(tb.x + 20, tb.y + 10);
+    try expectEqual(@as(?usize, 0), tabs.hot);
+    f.move(lb.x + 20, lb.y + 16);
+    try expect(tabs.hot == null);
+    try expectEqual(@as(?usize, 0), list.hot);
+
+    // Moving onto the scrollbar clears ListBox.hot.
+    const sb = list.vbar.base.absoluteBounds();
+    f.move(sb.x + sb.w / 2, sb.y + 20);
+    try expect(list.hot == null);
+}
+
+test "capture: secondary button release keeps capture; capture_lost clears drag" {
+    var f: Fixture = .{};
+    try f.init(400, 200);
+    defer f.deinit();
+    const sp = try controls.Splitter.create(gpa, .{
+        .first = (try controls.Panel.create(gpa, .{})).widget(),
+        .second = (try controls.Panel.create(gpa, .{})).widget(),
+        .position = 150,
+    });
+    f.ui.setRoot(sp.widget());
+    f.layout();
+
+    const db = sp.divider.base.absoluteBounds();
+    const x0 = db.x + db.w / 2;
+    const y0 = db.y + db.h / 2;
+    f.window().inject(.{ .pointer_down = .{ .pos = .{ .x = x0, .y = y0 }, .button = .left, .mods = .{} } });
+    try expect(sp.divider.dragging);
+    // Right-click while dragging does not drop capture.
+    f.window().inject(.{ .pointer_down = .{ .pos = .{ .x = x0, .y = y0 }, .button = .right, .mods = .{} } });
+    f.window().inject(.{ .pointer_up = .{ .pos = .{ .x = x0, .y = y0 }, .button = .right, .mods = .{} } });
+    try expect(f.ui.captured == &sp.divider.base);
+    // OS capture loss cancels drag cleanly.
+    f.window().inject(.capture_lost);
+    try expect(f.ui.captured == null);
+    try expect(!sp.divider.dragging);
+}

@@ -29,6 +29,7 @@ pub const Ui = struct {
     /// The deepest widget under the pointer (its ancestors are hovered too).
     hovered: ?*Widget = null,
     captured: ?*Widget = null,
+    buttons: platform.Buttons = .{},
     focused: ?*Widget = null,
     /// Focus came from the keyboard: show focus rings.
     focus_visible: bool = false,
@@ -851,7 +852,12 @@ pub const Ui = struct {
                 self.tip_owner = null;
                 if (self.captured == null) self.setHover(null);
             },
+            .capture_lost => {
+                self.buttons = .{};
+                self.releaseCapture();
+            },
             .pointer_down => |b| {
+                self.buttons.set(b.button, true);
                 self.hideTip();
                 self.alt_alone = false;
                 self.show_access_keys = false;
@@ -872,15 +878,16 @@ pub const Ui = struct {
                     self.on_unhandled_input.call(.{ .input = .{ .pointer_down = b }, .target = hit });
             },
             .pointer_up => |b| {
+                self.buttons.set(b.button, false);
                 const hit = interactive(self.hitTest(b.pos));
                 const target = self.captured orelse hit;
                 const version = self.tree_version;
                 const handled = if (target) |t| self.route(t, .{ .pointer_up = b }) else false;
-                self.captured = null;
+                if (!self.buttons.any()) self.captured = null;
                 if (b.button == .right and !handled and version == self.tree_version) {
                     _ = self.openContextMenu(hit, b.pos);
                 }
-                self.setHover(hit);
+                self.setHover(if (version == self.tree_version) hit else interactive(self.hitTest(b.pos)));
                 self.updateCursor();
             },
             .wheel => |wh| {
@@ -914,6 +921,7 @@ pub const Ui = struct {
             .focus_changed => |focused| {
                 self.window_focused = focused;
                 if (!focused) {
+                    self.buttons = .{};
                     self.hideTip();
                     self.releaseCapture();
                     self.show_access_keys = false;

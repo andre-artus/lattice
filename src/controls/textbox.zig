@@ -160,6 +160,10 @@ pub const TextBox = struct {
     /// Replaces the text (no on_change; clears undo); the caret goes to the start.
     pub fn setText(self: *TextBox, s: []const u8) !void {
         try self.edit.setText(s);
+        self.composing = false;
+        self.comp.clearRetainingCapacity();
+        self.comp_caret = 0;
+        self.comp_target = .{ 0, 0 };
         self.edit.moveTo(0, false);
         self.scroll = .{};
         self.changed(false);
@@ -541,15 +545,22 @@ pub const TextBox = struct {
         switch (e) {
             .pointer_enter => w.invalidate(),
             .pointer_leave => {
-                self.clear_hot = false;
+                if (self.clear_hot) {
+                    self.clear_hot = false;
+                    w.cursor = .ibeam;
+                    ui.updateCursor();
+                }
                 w.invalidate();
             },
             .pointer_down => |b| {
                 if (b.button != .left or ctx.target != w) return;
                 if (self.clearRect()) |cr| if (cr.contains(b.pos)) {
                     ctx.handle();
+                    if (self.composing) if (ui.window) |win| win.finishIme();
                     self.clear();
                     self.clear_hot = false;
+                    w.cursor = .ibeam;
+                    ui.updateCursor();
                     return;
                 };
                 if (self.composing) if (ui.window) |win| win.finishIme();
@@ -574,6 +585,7 @@ pub const TextBox = struct {
                 if (hot != self.clear_hot) {
                     self.clear_hot = hot;
                     w.cursor = if (hot) .arrow else .ibeam;
+                    ui.updateCursor();
                     w.invalidate();
                 }
             } else if (m.buttons.left) {

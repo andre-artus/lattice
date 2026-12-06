@@ -269,9 +269,20 @@ test "date picker: the calendar drop-down" {
     try expect(!p.isOpen());
     try expectEqual(d(2026, 9, 13), p.date().?);
 
+    // Space picks and suppresses the following WM_CHAR(' ') so the text isn't wiped.
+    f.press(.f4, .{});
+    try expect(p.isOpen());
+    f.press(.right, .{});
+    f.press(.space, .{});
+    f.window().inject(.{ .text = ' ' });
+    try expect(!p.isOpen());
+    try expectEqual(d(2026, 9, 14), p.date().?);
+    try expectEqualStrings("2026-09-14", p.box.text());
+    try expectEqual(2, log.dates);
+
     // A click on a day picks it; the calendar opens on what's typed.
     f.enter("2026-02-10");
-    try expectEqual(2, log.dates);
+    try expectEqual(3, log.dates);
     f.press(.down, .{ .alt = true });
     try expect(Fixture.paintHas(f.popupWindow().?, "February 2026"));
     // February 2026 starts on a Sunday: the grid starts Monday 26 January; the 14th is cell 19.
@@ -280,7 +291,7 @@ test "date picker: the calendar drop-down" {
     f.ui.layoutIfNeeded();
     try expect(!p.isOpen());
     try expectEqual(d(2026, 2, 14), p.date().?);
-    try expectEqual(3, log.dates);
+    try expectEqual(4, log.dates);
 
     // The button opens it too, and focuses the field.
     f.click(30, 58);

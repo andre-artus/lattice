@@ -211,6 +211,11 @@ const Divider = struct {
                 w.invalidate();
             },
             .pointer_move => |m| if (self.dragging) {
+                if (!m.buttons.left) {
+                    self.dragging = false;
+                    w.invalidate();
+                    return;
+                }
                 // The divider's own position (in the splitter) plus the pointer's offset.
                 const delta = self.along(m.pos) - self.grab;
                 if (delta != 0) {

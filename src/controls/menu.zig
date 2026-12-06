@@ -691,6 +691,7 @@ pub const MenuController = struct {
         if (k.mods.ctrl or k.mods.super) return true;
         switch (k.key) {
             .down, .up => {
+                if (menu.items.items.len == 0) return true;
                 const fwd = k.key == .down;
                 const start = if (l.hot) |h| (if (fwd) h + 1 else h + menu.items.items.len - 1) else (if (fwd) 0 else menu.items.items.len - 1);
                 l.hot = firstSelectable(menu, start, fwd);
@@ -747,7 +748,7 @@ pub const MenuController = struct {
     fn firstSelectable(menu: *Menu, start: usize, forward: bool) ?usize {
         const n = menu.items.items.len;
         if (n == 0) return null;
-        var i = @min(start, n - 1) % n;
+        var i = start % n;
         for (0..n) |_| {
             if (menu.items.items[i].selectable()) return i;
             i = if (forward) (i + 1) % n else (i + n - 1) % n;
@@ -1006,7 +1007,10 @@ pub const MenuBar = struct {
             },
             .pointer_down => |b| if (b.button == .left) {
                 ctx.handle();
-                const i = self.entryAt(b.pos) orelse return;
+                const i = self.entryAt(b.pos) orelse {
+                    if (self.active) self.exit();
+                    return;
+                };
                 if (self.open == i) {
                     self.exit();
                 } else self.openMenu(i, false);

@@ -520,7 +520,7 @@ pub const TreeView = struct {
         if (!ctx.isTargetOrBubble()) return;
         switch (e) {
             .pointer_move => |m| {
-                const r = self.rowAt(m.pos);
+                const r = if (ctx.target == w) self.rowAt(m.pos) else null;
                 if (r != self.hot) {
                     self.hot = r;
                     w.invalidate();

@@ -120,7 +120,7 @@ pub const ScrollBar = struct {
         const c = ctx.canvas;
         const wide = w.flags.hovered or self.grab != null;
         const r = w.localBounds();
-        if (wide) c.fillRoundRect(r, r.w / 2, t.subtle_hover);
+        if (wide) c.fillRoundRect(r, @min(r.w, r.h) / 2, t.subtle_hover);
         const thick: f32 = if (wide) 6 else 2;
         const s = self.thumbStart();
         const l = self.thumbLength();
@@ -151,6 +151,11 @@ pub const ScrollBar = struct {
                 w.invalidate();
             },
             .pointer_move => |m| if (self.grab) |g| {
+                if (!m.buttons.left) {
+                    self.grab = null;
+                    w.invalidate();
+                    return;
+                }
                 const travel = self.length() - self.thumbLength();
                 if (travel > 0) self.scrollTo((self.along(m.pos) - g) / travel * self.maxValue());
                 ctx.handle();

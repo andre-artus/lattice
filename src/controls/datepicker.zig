@@ -356,6 +356,8 @@ pub const DatePicker = struct {
     /// The placeholder (the format hint) waits on the locale too.
     hint_stale: bool = true,
     custom_placeholder: bool,
+    /// Suppress the WM_CHAR(' ') that follows picking a date with Space.
+    swallow_space: bool = false,
     buf: [40]u8 = undefined,
 
     const button_w: f32 = 32;
@@ -550,7 +552,11 @@ pub const DatePicker = struct {
                     self.close();
                     return false; // focus still moves; leaving the field reads it
                 },
-                else => return self.calendar.key(k),
+                else => {
+                    const used = self.calendar.key(k);
+                    if (used and k.key == .space) self.swallow_space = true;
+                    return used;
+                },
             }
         }
         if ((k.key == .up or k.key == .down) and k.mods.only(.none)) {
@@ -606,7 +612,18 @@ pub const DatePicker = struct {
         const self = w.as(DatePicker);
         // Keys typed into the field pass by here first.
         if (ctx.phase == .tunnel) switch (e) {
-            .key_down => |k| if (self.keyDown(k)) ctx.handle(),
+            .key_down => |k| {
+                self.swallow_space = false;
+                if (self.keyDown(k)) ctx.handle();
+            },
+            .text => |cp| {
+                if (self.swallow_space and cp == ' ') {
+                    self.swallow_space = false;
+                    ctx.handle();
+                } else if (self.popup.isOpen()) {
+                    ctx.handle();
+                }
+            },
             else => {},
         };
     }

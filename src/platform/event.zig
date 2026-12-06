@@ -272,6 +272,8 @@ pub fn Event(comptime Canvas: type) type {
         pointer_up: ButtonEvent,
         /// The pointer left the client area.
         pointer_leave,
+        /// The window lost OS pointer capture.
+        capture_lost,
         wheel: WheelEvent,
         key_down: KeyEvent,
         key_up: KeyEvent,

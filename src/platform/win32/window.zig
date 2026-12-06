@@ -775,7 +775,10 @@ pub const Window = struct {
                 return if (msg == u.WM_XBUTTONUP) 1 else 0;
             },
             u.WM_CAPTURECHANGED => {
-                if (lp != @as(isize, @bitCast(@intFromPtr(hwnd)))) self.buttons = .{};
+                if (lp != @as(isize, @bitCast(@intFromPtr(hwnd)))) {
+                    self.buttons = .{};
+                    self.send(.capture_lost);
+                }
                 return 0;
             },
             u.WM_MOUSEWHEEL, u.WM_MOUSEHWHEEL => {

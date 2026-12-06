@@ -159,6 +159,11 @@ pub const Slider = struct {
                 w.invalidate();
             },
             .pointer_move => |m| if (self.dragging) {
+                if (!m.buttons.left) {
+                    self.dragging = false;
+                    w.invalidate();
+                    return;
+                }
                 self.userSet(self.valueAt(m.pos.x));
                 ctx.handle();
             },
