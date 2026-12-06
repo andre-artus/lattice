@@ -109,6 +109,7 @@ fn navigate(ctx: *anyopaque, n: Node, d: a11y.Dir) ?Node {
     const w = widgetOf(ui, n) orelse return null;
     if (n.item != 0) {
         const it = w.vtable.items orelse return null;
+        if (!it.exists(w, n.item)) return null;
         if (it.navigate(w, n.item, d)) |x| return nodeOf(ui, w, x);
         // After the last top-level item come the widget's child widgets (scroll bars).
         if (d == .next and it.navigate(w, n.item, .parent) == 0)
@@ -169,6 +170,7 @@ fn bounds(ctx: *anyopaque, n: Node) ?Rect {
     const abs = w.absoluteBounds();
     if (n.item == 0) return clipped(w, abs);
     const it = w.vtable.items orelse return null;
+    if (!it.exists(w, n.item)) return null;
     const r = it.rect(w, n.item) orelse return null;
     const o = abs.origin();
     return clipped(w, r.offset(o.x, o.y).intersect(abs));

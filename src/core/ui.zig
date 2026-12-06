@@ -375,7 +375,7 @@ pub const Ui = struct {
             if (new) |n| if (c.isAncestorOrSelf(n)) break;
             c.flags.hovered = false;
             self.deliverDirect(c, .pointer_leave);
-            if (version != self.tree_version) break;
+            if (version != self.tree_version) return;
         }
         self.hovered = new;
         // Enter the new chain from the top down.
@@ -422,19 +422,21 @@ pub const Ui = struct {
     /// Moves keyboard focus (null clears it).
     pub fn setFocus(self: *Ui, w: ?*Widget) void {
         if (w == self.focused) return;
+        const version = self.tree_version;
         if (self.focused) |old| {
             // Commit a composition in progress while its widget still has focus.
             if (old.flags.text_input) if (self.window) |win| win.finishIme();
-            if (self.focused != old) return; // the commit moved focus
+            if (version != self.tree_version or self.focused != old) return; // the commit moved focus or mutated the tree
             self.focused = null;
             old.flags.focused = false;
             self.deliverDirect(old, .focus_out);
+            if (version != self.tree_version or self.focused != null) return;
         }
         if (w) |new| {
             self.focused = new;
             new.flags.focused = true;
             self.deliverDirect(new, .focus_in);
-            if (self.focused == new) new.bringIntoView();
+            if (version == self.tree_version and self.focused == new) new.bringIntoView();
         }
         if (self.window) |win| win.setImeEnabled(if (self.focused) |f| f.flags.text_input else false);
         if (self.focused != null and self.focused == w) self.notifyFocus();
@@ -575,10 +577,12 @@ pub const Ui = struct {
     /// Runs the posted callbacks now (the message loop does this; tests call it).
     pub fn runPosted(self: *Ui) void {
         if (self.window) |w| w.stopTimer(post_timer);
-        while (self.posted.items.len > 0) {
-            const cb = self.posted.orderedRemove(0);
-            cb.call(self);
-        }
+        // Move the queue onto the stack before running: a callback may destroy `self`.
+        const gpa = self.gpa;
+        var batch = self.posted;
+        self.posted = .empty;
+        defer batch.deinit(gpa);
+        for (batch.items) |cb| cb.call(self);
     }
 
     // ------------------------------------------------------------ tooltips
@@ -842,8 +846,10 @@ pub const Ui = struct {
                 self.on_closed.call(self);
             },
             .pointer_move => |m| {
-                const hit = interactive(self.hitTest(m.pos));
+                var hit = interactive(self.hitTest(m.pos));
+                const version = self.tree_version;
                 self.setHover(hit);
+                if (version != self.tree_version) hit = interactive(self.hitTest(m.pos));
                 if (self.captured == null and !m.buttons.any()) self.trackTip(self.hitTest(m.pos), m.pos);
                 if (self.captured orelse hit) |t| _ = self.route(t, .{ .pointer_move = m });
             },
@@ -861,9 +867,18 @@ pub const Ui = struct {
                 self.hideTip();
                 self.alt_alone = false;
                 self.show_access_keys = false;
-                const hit = interactive(self.hitTest(b.pos));
+                var hit = interactive(self.hitTest(b.pos));
+                var version = self.tree_version;
                 self.dismissUnlessInside(hit);
+                if (version != self.tree_version) {
+                    hit = interactive(self.hitTest(b.pos));
+                    version = self.tree_version;
+                }
                 self.setHover(hit);
+                if (version != self.tree_version) {
+                    hit = interactive(self.hitTest(b.pos));
+                    version = self.tree_version;
+                }
                 if (b.button == .left) {
                     self.focus_visible = false;
                     var cur = hit;
@@ -871,8 +886,11 @@ pub const Ui = struct {
                         self.setFocus(c);
                         break;
                     };
+                    if (version != self.tree_version) {
+                        hit = interactive(self.hitTest(b.pos));
+                        version = self.tree_version;
+                    }
                 }
-                const version = self.tree_version;
                 const handled = if (hit) |t| self.route(t, .{ .pointer_down = b }) else false;
                 if (!handled and version == self.tree_version)
                     self.on_unhandled_input.call(.{ .input = .{ .pointer_down = b }, .target = hit });
@@ -892,8 +910,10 @@ pub const Ui = struct {
             },
             .wheel => |wh| {
                 self.hideTip();
-                const hit = interactive(self.hitTest(wh.pos));
+                var hit = interactive(self.hitTest(wh.pos));
+                const version = self.tree_version;
                 self.dismissUnlessInside(hit);
+                if (version != self.tree_version) hit = interactive(self.hitTest(wh.pos));
                 if (hit) |t| _ = self.route(t, .{ .wheel = wh });
             },
             .key_down => |k| self.keyDown(k),

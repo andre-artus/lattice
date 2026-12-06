@@ -1143,3 +1143,73 @@ test "capture: secondary button release keeps capture; capture_lost clears drag"
     try expect(f.ui.captured == null);
     try expect(!sp.divider.dragging);
 }
+
+test "safety: button destroying itself on click, Ui.runPosted destroying Ui, TreeView removing on expand, stale a11y item" {
+    // 1. Button on_click destroying itself inside pointer_up does not UAF in setHover.
+    {
+        var f: Fixture = .{};
+        try f.init(300, 200);
+        defer f.deinit();
+        const Killer = struct {
+            btn: *controls.Button = undefined,
+            clicked: bool = false,
+            fn onClick(self: *@This(), _: *controls.Button) void {
+                self.clicked = true;
+                self.btn.widget().destroy();
+            }
+        };
+        var k: Killer = .{};
+        const btn = try controls.Button.create(gpa, .{ .text = "Close", .on_click = .of(Killer, &k, Killer.onClick) });
+        k.btn = btn;
+        const box = try controls.Stack.create(gpa, .{ .children = &.{btn.widget()} });
+        f.ui.setRoot(box.widget());
+        f.clickOn(btn.widget());
+        try expect(k.clicked);
+        try expectEqual(@as(usize, 0), box.widget().children.items.len);
+    }
+
+    // 2. Ui.runPosted callback destroying Ui itself does not UAF on return.
+    {
+        if (platform.backend != .headless) return error.SkipZigTest;
+        var p: platform.Platform = undefined;
+        try p.init(gpa, .{});
+        defer p.deinit();
+        const ui = try Ui.create(gpa, &p, .{ .window = .{ .width = 200, .height = 100 }, .theme_mode = .light });
+        const Teardown = struct {
+            ran: bool = false,
+            fn run(self: *@This(), u: *Ui) void {
+                self.ran = true;
+                u.destroy();
+            }
+        };
+        var td: Teardown = .{};
+        ui.post(.of(Teardown, &td, Teardown.run));
+        ui.runPosted();
+        try expect(td.ran);
+    }
+
+    // 3. TreeView on_expand removing the expanding node does not UAF, and stale a11y item queries return null.
+    {
+        var f: Fixture = .{};
+        try f.init(300, 200);
+        defer f.deinit();
+        const Dropper = struct {
+            fn onExpand(_: *@This(), tv: *controls.TreeView) void {
+                if (tv.expanding) |n| tv.remove(n);
+            }
+        };
+        var drop: Dropper = .{};
+        const tv = try controls.TreeView.create(gpa, .{ .on_expand = .of(Dropper, &drop, Dropper.onExpand) });
+        f.ui.setRoot(tv.widget());
+        const n = try tv.add(null, "gone");
+        n.lazy = true;
+        f.layout();
+        const a11y_tree = f.ui.accessTree();
+        const stale_node = f.ui.a11yNode(tv.widget(), @intFromPtr(n));
+        try expect(a11y_tree.bounds(stale_node) != null);
+        tv.setExpanded(n, true); // removes `n` inside on_expand
+        try expectEqual(@as(usize, 0), tv.visibleRows().len);
+        try expect(a11y_tree.bounds(stale_node) == null);
+        try expect(a11y_tree.navigate(stale_node, .parent) == null);
+    }
+}

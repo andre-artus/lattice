@@ -160,8 +160,19 @@ pub const TextLayout = struct {
         if (e <= s or out.len == 0) return 0;
         var buf: [64]dw.HitTestMetrics = undefined;
         const n = self.layout.hitTestTextRange(s, e - s, &buf);
-        const k = @min(n, buf.len, out.len);
-        for (buf[0..k], out[0..k]) |m, *o| o.* = .{ .x = m.left, .y = m.top, .w = m.width, .h = m.height };
+        if (n == 0) return 0;
+        if (n <= buf.len) {
+            const k = @min(n, out.len);
+            for (buf[0..k], out[0..k]) |m, *o| o.* = .{ .x = m.left, .y = m.top, .w = m.width, .h = m.height };
+            return k;
+        }
+        // E_NOT_SUFFICIENT_BUFFER left `buf` unfilled: retry with an exact-sized buffer.
+        const heap = self.gpa.alloc(dw.HitTestMetrics, n) catch return 0;
+        defer self.gpa.free(heap);
+        const got = self.layout.hitTestTextRange(s, e - s, heap);
+        if (got == 0 or got > heap.len) return 0;
+        const k = @min(got, out.len);
+        for (heap[0..k], out[0..k]) |m, *o| o.* = .{ .x = m.left, .y = m.top, .w = m.width, .h = m.height };
         return k;
     }
 
@@ -238,4 +249,19 @@ test "wrapping and the format cache" {
     var b = try TextLayout.init(&ts, "x", .{ .family = "Segoe UI" }, .{});
     defer b.deinit();
     try std.testing.expectEqual(1, ts.formats.items.len);
+}
+
+test "selectionRects handles selections spanning more than 64 lines" {
+    var ts = try TextSystem.init(std.testing.allocator);
+    defer ts.deinit();
+    var text: [80 * 5]u8 = undefined;
+    for (0..80) |i| @memcpy(text[i * 5 ..][0..5], "line\n");
+    var layout = try TextLayout.init(&ts, &text, .{ .size = 14 }, .{});
+    defer layout.deinit();
+    var rects: [90]Rect = undefined;
+    const n = layout.selectionRects(0, text.len, &rects);
+    try std.testing.expect(n >= 80);
+    for (rects[0..n]) |r| {
+        try std.testing.expect(std.math.isFinite(r.x) and std.math.isFinite(r.y) and r.h > 0);
+    }
 }

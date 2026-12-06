@@ -132,12 +132,14 @@ pub const Window = struct {
         };
         defer p.gpa.free(title);
 
-        // From here on WM_NCDESTROY owns `self`.
+        // Once WM_NCCREATE runs, WM_NCDESTROY owns `self` (even if CreateWindowExW later fails).
         const class = if (popup) Platform.popup_class_name else Platform.class_name;
         const pos: i32 = if (popup) 0 else u.CW_USEDEFAULT;
         const parent = if (opts.owner) |o| o.hwnd else null;
-        const hwnd = u.CreateWindowExW(self.ex_style, class, title, self.style, pos, pos, pos, pos, parent, null, p.hinstance, self) orelse {
-            if (self.hwnd == null) {
+        var owned_by_hwnd = false;
+        var create_args: CreateArgs = .{ .win = self, .owned = &owned_by_hwnd };
+        const hwnd = u.CreateWindowExW(self.ex_style, class, title, self.style, pos, pos, pos, pos, parent, null, p.hinstance, &create_args) orelse {
+            if (!owned_by_hwnd) {
                 p.removeWindow(self);
                 p.gpa.destroy(self);
             }
@@ -857,10 +859,17 @@ fn mouseButton(msg: u32, wp: u.WPARAM) event.MouseButton {
     };
 }
 
+const CreateArgs = struct {
+    win: *Window,
+    owned: *bool,
+};
+
 pub fn wndProc(hwnd: u.HWND, msg: u32, wp: u.WPARAM, lp: u.LPARAM) callconv(.winapi) u.LRESULT {
     if (msg == u.WM_NCCREATE) {
         const cs: *const u.CREATESTRUCTW = @ptrFromInt(@as(usize, @bitCast(lp)));
-        const self: *Window = @ptrCast(@alignCast(cs.lpCreateParams.?));
+        const args: *const CreateArgs = @ptrCast(@alignCast(cs.lpCreateParams.?));
+        const self = args.win;
+        args.owned.* = true;
         self.hwnd = hwnd;
         _ = u.SetWindowLongPtrW(hwnd, u.GWLP_USERDATA, @bitCast(@intFromPtr(self)));
         return u.DefWindowProcW(hwnd, msg, wp, lp);
@@ -873,6 +882,7 @@ pub fn wndProc(hwnd: u.HWND, msg: u32, wp: u.WPARAM, lp: u.LPARAM) callconv(.win
         _ = u.SetWindowLongPtrW(hwnd, u.GWLP_USERDATA, 0);
         const r = u.DefWindowProcW(hwnd, msg, wp, lp);
         self.hwnd = null;
+        self.platform.removeWindow(self);
         self.platform.gpa.destroy(self);
         return r;
     }

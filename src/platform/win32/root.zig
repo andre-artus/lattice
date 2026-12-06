@@ -133,7 +133,10 @@ pub const Platform = struct {
         defer base.ReleaseSRWLockExclusive(&self.tasks_lock);
         try self.tasks.append(self.gpa, task);
         if (self.tasks_signalled) return;
-        if (u.PostMessageW(self.task_hwnd.?, WM_TASKS, 0, 0) == 0) return error.PostFailed; // stays queued
+        if (u.PostMessageW(self.task_hwnd.?, WM_TASKS, 0, 0) == 0) {
+            _ = self.tasks.pop();
+            return error.PostFailed;
+        }
         self.tasks_signalled = true;
     }
 

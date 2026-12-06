@@ -77,6 +77,8 @@ pub const TreeView = struct {
     /// A node is about to show its children (`expanding`); fill a lazy node here.
     on_expand: core.Callback(*TreeView),
     expanding: ?*TreeNode = null,
+    /// Bumped whenever nodes are removed or cleared, so callbacks can't leave stale `*TreeNode`s.
+    mutation_gen: u64 = 0,
     search: [32]u8 = undefined,
     search_len: usize = 0,
     search_timer: usize = 0,
@@ -184,6 +186,7 @@ pub const TreeView = struct {
             self.selected = node.parent;
         };
         node.free(self.base.gpa);
+        self.mutation_gen +%= 1;
         self.hot = null;
         self.changed();
     }
@@ -196,6 +199,7 @@ pub const TreeView = struct {
     pub fn clear(self: *TreeView) void {
         for (self.roots.items) |r| r.free(self.base.gpa);
         self.roots.clearRetainingCapacity();
+        self.mutation_gen +%= 1;
         self.selected = null;
         self.hot = null;
         self.offset = 0;
@@ -223,10 +227,12 @@ pub const TreeView = struct {
     /// Expands or collapses `node` (no callbacks except on_expand when expanding).
     pub fn setExpanded(self: *TreeView, node: *TreeNode, on: bool) void {
         if (node.expanded == on) return;
+        const gen = self.mutation_gen;
         if (on) {
             self.expanding = node;
             self.on_expand.call(self);
             self.expanding = null;
+            if (self.mutation_gen != gen) return;
         }
         node.expanded = on;
         // Collapsing hides the selection: it moves up to the collapsed node.
@@ -271,9 +277,11 @@ pub const TreeView = struct {
         if (!node.hasChildren()) return;
         if (!node.expanded) {
             if (opened.* >= limit.max_nodes) return;
+            const gen = self.mutation_gen;
             self.expanding = node;
             self.on_expand.call(self);
             self.expanding = null;
+            if (self.mutation_gen != gen) return;
             node.expanded = true;
             opened.* += 1;
         }
@@ -550,7 +558,9 @@ pub const TreeView = struct {
                     self.setExpanded(node, !node.expanded);
                     return;
                 }
+                const gen = self.mutation_gen;
                 self.userSelect(node);
+                if (self.mutation_gen != gen) return;
                 if (b.clicks == 2) {
                     if (node.hasChildren()) {
                         self.setExpanded(node, !node.expanded);
