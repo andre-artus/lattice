@@ -151,7 +151,7 @@ const App = struct {
                 w.invalidate();
             },
             .resized, .scale_changed, .focus_changed => w.invalidate(),
-            .timer, .moved, .ime_composition, .ime_end, .files_dropped => {},
+            .timer, .moved, .ime_composition, .ime_end, .files_dropped, .capture_lost => {},
             .key_up, .close_requested, .destroyed => {},
         }
     }

@@ -240,9 +240,9 @@ test "the document cache keeps to its limit" {
         }
     };
     try pumpUntil(&platform, Idle{ .l = loader }, Idle.done);
-    loader.lock.lock();
+    loader.lock.lockUncancelable(io);
     const n = loader.docs.items.len;
-    loader.lock.unlock();
+    loader.lock.unlock(io);
     try expectEqual(@as(usize, 1), n);
     // The kept one (costly.svg, used last) builds again without parsing...
     _ = loader.request(files.path(&b2, "costly.svg"), 40, 40, .visible, 1);

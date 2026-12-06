@@ -15,6 +15,5 @@ pub const Priority = @import("thumbnails.zig").Priority;
 pub const SvgView = @import("view.zig").SvgView;
 
 test {
-    _ = @import("sync.zig");
     _ = @import("tests.zig");
 }

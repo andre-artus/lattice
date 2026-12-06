@@ -25,7 +25,6 @@ const std = @import("std");
 const lt = @import("lattice");
 const qsvg = @import("qwire_svg");
 const qwin = @import("qwire_win");
-const sync = @import("sync.zig");
 
 pub const Priority = enum(u8) { visible, prefetch };
 
@@ -85,9 +84,9 @@ pub const ThumbnailLoader = struct {
     epoch: u64 = 0,
     bytes: usize = 0,
 
-    // Shared with the workers, under `lock`.
-    lock: sync.Mutex = .{},
-    work: sync.Condition = .{},
+    // Shared with the workers, under `lock` (std.Io primitives replace custom Win32 SRW/CV wrappers).
+    lock: std.Io.Mutex = .init,
+    work: std.Io.Condition = .init,
     queue: std.ArrayList(*Job) = .empty,
     stop: bool = false,
     seq: u64 = 0,
@@ -97,7 +96,8 @@ pub const ThumbnailLoader = struct {
     /// Files read and parsed so far (tests, diagnostics).
     parses: std.atomic.Value(usize) = .init(0),
 
-    threads: []std.Thread = &.{},
+    // Workers run on the caller's std.Io pool under structured Group ownership.
+    group: std.Io.Group = .init,
     mailbox: *Mailbox,
 
     const Entry = struct {
@@ -119,7 +119,7 @@ pub const ThumbnailLoader = struct {
         errdefer gpa.destroy(self);
         const mailbox = try gpa.create(Mailbox);
         errdefer gpa.destroy(mailbox);
-        mailbox.* = .{ .gpa = gpa, .loader = self };
+        mailbox.* = .{ .gpa = gpa, .io = io, .loader = self };
         self.* = .{
             .gpa = gpa,
             .platform = platform,
@@ -129,20 +129,17 @@ pub const ThumbnailLoader = struct {
             .mailbox = mailbox,
         };
         errdefer self.ctx.deinit();
-        const n = opts.workers orelse std.math.clamp((std.Thread.getCpuCount() catch 2) -| 1, 1, 8);
-        self.threads = try gpa.alloc(std.Thread, @max(1, n));
-        var started: usize = 0;
+        const n = @max(1, opts.workers orelse std.math.clamp((std.Thread.getCpuCount() catch 2) -| 1, 1, 8));
         errdefer {
-            self.lock.lock();
+            self.lock.lockUncancelable(io);
             self.stop = true;
-            self.work.broadcast();
-            self.lock.unlock();
-            for (self.threads[0..started]) |t| t.join();
-            gpa.free(self.threads);
+            self.work.broadcast(io);
+            self.lock.unlock(io);
+            self.group.cancel(io);
         }
-        for (self.threads) |*t| {
-            t.* = try std.Thread.spawn(.{}, worker, .{self});
-            started += 1;
+        // Spawn persistent worker tasks on the std.Io pool (keeps each worker's WARP renderer & COM alive).
+        for (0..n) |_| {
+            try self.group.concurrent(io, worker, .{self});
         }
         return self;
     }
@@ -151,12 +148,11 @@ pub const ThumbnailLoader = struct {
     /// Runs pending UI tasks (`Platform.runPostedTasks`) to retire its own.
     pub fn destroy(self: *ThumbnailLoader) void {
         const gpa = self.gpa;
-        self.lock.lock();
+        self.lock.lockUncancelable(self.io);
         self.stop = true;
-        self.work.broadcast();
-        self.lock.unlock();
-        for (self.threads) |t| t.join();
-        gpa.free(self.threads);
+        self.work.broadcast(self.io);
+        self.lock.unlock(self.io);
+        self.group.cancel(self.io);
 
         for (self.queue.items) |job| job.destroy(gpa);
         self.queue.deinit(gpa);
@@ -164,14 +160,14 @@ pub const ThumbnailLoader = struct {
         self.docs.deinit(gpa);
 
         const mb = self.mailbox;
-        mb.lock.lock();
+        mb.lock.lockUncancelable(mb.io);
         for (mb.results.items) |r| r.free(gpa);
         mb.results.deinit(gpa);
         mb.results = .empty;
         const posted = mb.posted;
         mb.orphaned = true;
         mb.loader = null;
-        mb.lock.unlock();
+        mb.lock.unlock(mb.io);
         // A drain task still queued frees the mailbox when it runs; run it now.
         if (posted) self.platform.runPostedTasks() else gpa.destroy(mb);
 
@@ -206,9 +202,9 @@ pub const ThumbnailLoader = struct {
             e.user = user;
             if (e.job) |job| {
                 job.cancel.store(false, .release);
-                self.lock.lock();
+                self.lock.lockUncancelable(self.io);
                 job.priority = priority;
-                self.lock.unlock();
+                self.lock.unlock(self.io);
             } else if (e.state == .loading or e.state == .draft) {
                 e.job = self.enqueue(key, path, w, h, priority) catch null;
             }
@@ -240,16 +236,16 @@ pub const ThumbnailLoader = struct {
     /// switch back finds them), and cached documents build again without parsing.
     pub fn setTheme(self: *ThumbnailLoader, theme: qsvg.Theme) void {
         // Workers read opts.theme when they build: change it under the lock.
-        self.lock.lock();
+        self.lock.lockUncancelable(self.io);
         self.opts.theme = theme;
-        self.lock.unlock();
+        self.lock.unlock(self.io);
         self.retarget();
     }
 
     /// The file at `path` changed: its parsed document and its thumbnails (other than
     /// ones still being rendered) are dropped, so the next request reads it again.
     pub fn forgetFile(self: *ThumbnailLoader, path: []const u8) void {
-        self.lock.lock();
+        self.lock.lockUncancelable(self.io);
         for (self.docs.items, 0..) |d, i| if (std.mem.eql(u8, d.path, path)) {
             d.stale = true;
             if (d.refs == 0) {
@@ -259,7 +255,7 @@ pub const ThumbnailLoader = struct {
             }
             break;
         };
-        self.lock.unlock();
+        self.lock.unlock(self.io);
         while (true) {
             var victim: ?[]const u8 = null;
             var it = self.entries.iterator();
@@ -290,9 +286,9 @@ pub const ThumbnailLoader = struct {
     // ------------------------------------------------------------ UI-thread internals
 
     fn keyFor(self: *ThumbnailLoader, buf: []u8, path: []const u8, w: u32, h: u32) ?[]const u8 {
-        self.lock.lock();
+        self.lock.lockUncancelable(self.io);
         const scheme: u8 = if (self.opts.theme.color_scheme == .dark) 'd' else 'l';
-        self.lock.unlock();
+        self.lock.unlock(self.io);
         return std.fmt.bufPrint(buf, "{d}x{d}|{c}|{s}", .{ w, h, scheme, path }) catch null;
     }
 
@@ -311,8 +307,8 @@ pub const ThumbnailLoader = struct {
         errdefer self.gpa.destroy(job);
         const owned = try self.gpa.dupe(u8, key);
         job.* = .{ .key = owned, .path = owned[owned.len - path.len ..], .w = w, .h = h, .priority = priority, .theme = undefined };
-        self.lock.lock();
-        defer self.lock.unlock();
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
         job.theme = self.opts.theme; // the theme its key names
         job.seq = self.seq;
         self.seq += 1;
@@ -320,7 +316,7 @@ pub const ThumbnailLoader = struct {
             job.destroy(self.gpa);
             return e;
         };
-        self.work.signal();
+        self.work.signal(self.io);
         return job;
     }
 
@@ -419,10 +415,10 @@ pub const ThumbnailLoader = struct {
         }
     }
 
-    /// The most urgent job, waiting for one; null once stopping.
+    /// The most urgent job, waiting for one; null once stopping or canceled.
     fn next(self: *ThumbnailLoader) ?*Job {
-        self.lock.lock();
-        defer self.lock.unlock();
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
         while (true) {
             if (self.stop) return null;
             var best: ?usize = null;
@@ -438,18 +434,19 @@ pub const ThumbnailLoader = struct {
                 i += 1;
             }
             if (best) |b| return self.queue.swapRemove(b);
-            self.work.wait(&self.lock);
+            // Cancelable wait: `group.cancel(io)` in destroy() wakes idle workers immediately.
+            self.work.wait(self.io, &self.lock) catch return null;
         }
     }
 
     fn requeue(self: *ThumbnailLoader, job: *Job) void {
-        self.lock.lock();
-        defer self.lock.unlock();
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
         self.queue.append(self.gpa, job) catch {
             self.post(.{ .job = job, .kind = .failed, .failure = "out of memory" });
             return;
         };
-        self.work.signal();
+        self.work.signal(self.io);
     }
 
     fn process(self: *ThumbnailLoader, job: *Job, renderer: *qsvg.Renderer) void {
@@ -505,8 +502,8 @@ pub const ThumbnailLoader = struct {
         errdefer gpa.destroy(d);
         const path = try gpa.dupe(u8, job.path);
         d.* = .{ .path = path, .doc = doc, .bytes = bytes.len, .aspect = aspect, .refs = 1 };
-        self.lock.lock();
-        defer self.lock.unlock();
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
         // Another worker may have parsed the same file meanwhile: keep both until
         // released; only the first is found by later lookups (it comes first).
         self.docs.append(gpa, d) catch {
@@ -519,8 +516,8 @@ pub const ThumbnailLoader = struct {
     }
 
     fn acquireDoc(self: *ThumbnailLoader, path: []const u8) ?*Doc {
-        self.lock.lock();
-        defer self.lock.unlock();
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
         for (self.docs.items, 0..) |d, i| if (!d.stale and std.mem.eql(u8, d.path, path)) {
             d.refs += 1;
             // Most recently used last.
@@ -532,8 +529,8 @@ pub const ThumbnailLoader = struct {
     }
 
     fn releaseDoc(self: *ThumbnailLoader, d: *Doc) void {
-        self.lock.lock();
-        defer self.lock.unlock();
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
         d.refs -= 1;
         if (d.refs > 0) return;
         if (std.mem.indexOfScalar(*Doc, self.docs.items, d) == null) return d.destroy(self.gpa); // never listed
@@ -577,9 +574,9 @@ pub const ThumbnailLoader = struct {
     /// Hands a result to the UI thread (any thread).
     fn post(self: *ThumbnailLoader, r: Result) void {
         const mb = self.mailbox;
-        mb.lock.lock();
+        mb.lock.lockUncancelable(mb.io);
         mb.results.append(self.gpa, r) catch {
-            mb.lock.unlock();
+            mb.lock.unlock(mb.io);
             // Out of memory: the pixels are lost; a terminal result's job leaks rather
             // than risk being freed twice.
             if (r.pixels.len > 0) self.gpa.free(r.pixels);
@@ -587,11 +584,11 @@ pub const ThumbnailLoader = struct {
         };
         const first = !mb.posted;
         mb.posted = true;
-        mb.lock.unlock();
+        mb.lock.unlock(mb.io);
         if (first) self.platform.postToUi(.of(Mailbox, mb, Mailbox.drain)) catch {
-            mb.lock.lock();
+            mb.lock.lockUncancelable(mb.io);
             mb.posted = false;
-            mb.lock.unlock();
+            mb.lock.unlock(mb.io);
         };
     }
 };
@@ -692,7 +689,8 @@ const Result = struct {
 /// still queued when it is destroyed.
 const Mailbox = struct {
     gpa: std.mem.Allocator,
-    lock: sync.Mutex = .{},
+    io: std.Io,
+    lock: std.Io.Mutex = .init,
     results: std.ArrayList(Result) = .empty,
     /// A drain task is queued and hasn't run yet.
     posted: bool = false,
@@ -701,9 +699,9 @@ const Mailbox = struct {
     loader: ?*ThumbnailLoader,
 
     fn drain(mb: *Mailbox) void {
-        mb.lock.lock();
+        mb.lock.lockUncancelable(mb.io);
         if (mb.orphaned) {
-            mb.lock.unlock();
+            mb.lock.unlock(mb.io);
             mb.gpa.destroy(mb);
             return;
         }
@@ -711,7 +709,7 @@ const Mailbox = struct {
         mb.results = .empty;
         mb.posted = false;
         const loader = mb.loader.?;
-        mb.lock.unlock();
+        mb.lock.unlock(mb.io);
         defer batch.deinit(mb.gpa);
         loader.apply(batch.items);
     }

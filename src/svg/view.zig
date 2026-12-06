@@ -156,7 +156,8 @@ pub const SvgView = struct {
         var theme = try OwnedTheme.init(gpa, self.currentTheme(dark));
         errdefer theme.deinit();
         job.* = .{ .gpa = gpa, .platform = platform, .view = self, .io = io, .ctx = self.ctx, .path = owned, .theme = theme, .dark = dark, .gen = self.host_gen, .parse_diags = .init(gpa), .build_diags = .init(gpa) };
-        job.thread = try std.Thread.spawn(.{}, Load.run, .{job});
+        // Run on the shared std.Io pool instead of spawning a fresh OS thread per SVG load.
+        job.future = try io.concurrent(Load.run, .{job});
         self.loads.appendAssumeCapacity(job);
         self.current = job;
         self.base.invalidate();
@@ -421,12 +422,12 @@ pub const SvgView = struct {
         var platform: ?*lt.Platform = null;
         for (self.loads.items) |job| {
             job.cancel.store(true, .release);
-            job.thread.join();
+            // Cancel and await the Io future (also interrupts in-flight readFileAlloc on Windows).
+            job.future.cancel(job.io);
             if (job.post_failed.load(.acquire)) {
                 job.destroy(); // no finish task is coming
                 continue;
             }
-            job.joined = true;
             job.view = null;
             platform = job.platform;
         }
@@ -572,9 +573,7 @@ const Load = struct {
     /// The view's `host_gen` when it started.
     gen: u32,
     cancel: std.atomic.Value(bool) = .init(false),
-    thread: std.Thread = undefined,
-    /// The view joined the thread already (when it was destroyed).
-    joined: bool = false,
+    future: std.Io.Future(void) = undefined,
     post_failed: std.atomic.Value(bool) = .init(false),
     doc: ?qsvg.Document = null,
     drawing: ?qsvg.Drawing = null,
@@ -606,8 +605,8 @@ const Load = struct {
 
     /// On the UI thread.
     fn finish(job: *Load) void {
-        if (!job.joined) job.thread.join(); // it is just returning
-        job.joined = true;
+        // Idempotent await (no-op if destroy() already canceled/awaited the future).
+        job.future.await(job.io);
         if (job.view) |v| v.loaded(job) else job.destroy();
     }
 
