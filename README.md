@@ -207,6 +207,23 @@ and time pickers.
     `lt.Icon.fromSvg`. Buttons (icon-only too), tool bars, text boxes (leading icon, clear
     button), tree nodes, menu items, tabs and list rows take them.
 
+## Building
+
+Prerequisites:
+- [Zig 0.17.1](https://ziglang.org/download/) (Windows 10+ for the Win32 backend; `-Dbackend=headless` works without a GUI)
+- Optional sibling repository (lazy path dependency in `build.zig.zon`, only required for `lattice_svg` / `svg_gallery`):
+  - [qwire](https://github.com/andre-artus/qwire) (`../qwire`)
+
+```powershell
+git clone https://github.com/andre-artus/lattice.git
+# Optional, only if building lattice_svg / run-svg_gallery:
+git clone https://github.com/andre-artus/qwire.git
+cd lattice
+
+zig build
+zig build test
+```
+
 ## Use
 
 ```
