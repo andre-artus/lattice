@@ -11,7 +11,10 @@ const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
 const Icon = @import("icon.zig").Icon;
-const ScrollBar = @import("scrollbar.zig").ScrollBar;
+const scrollbar_mod = @import("scrollbar.zig");
+const ScrollBar = scrollbar_mod.ScrollBar;
+const ScrollMode = scrollbar_mod.ScrollMode;
+const RevealDir = scrollbar_mod.RevealDir;
 const Widget = core.Widget;
 const Ui = core.Ui;
 
@@ -97,15 +100,18 @@ pub const ListBox = struct {
     /// Scroll the current row to the middle at the next arrange (see `centerOn`).
     center_pending: bool = false,
     /// An item to scroll into view once the list is laid out (`ensureVisible` before then).
-    reveal_pending: ?usize = null,
+    reveal_pending: ?RevealPending = null,
     vbar: *ScrollBar,
     row_height: ?f32,
     visible_rows: usize,
+    scroll_mode: ScrollMode,
     on_select: core.Callback(*ListBox),
     on_activate: core.Callback(*ListBox),
     search: [32]u8 = undefined,
     search_len: usize = 0,
     search_timer: usize = 0,
+
+    const RevealPending = struct { row: usize, dir: RevealDir };
 
     pub const Options = struct {
         /// Copied; ignored when `source` is set.
@@ -121,6 +127,9 @@ pub const ListBox = struct {
         visible_rows: usize = 6,
         /// Overrides the theme's row height.
         row_height: ?f32 = null,
+        /// How vertical scrolling follows the current row (`.edge`: only at the viewport
+        /// edges; `.center`: keep it near the vertical middle).
+        scroll_mode: ScrollMode = .edge,
         /// Used inside ComboBox's popup: hover highlights and a click picks.
         dropdown: bool = false,
         /// The selection changed (click, arrows, typing).
@@ -159,6 +168,7 @@ pub const ListBox = struct {
             .vbar = vbar,
             .row_height = opts.row_height,
             .visible_rows = opts.visible_rows,
+            .scroll_mode = opts.scroll_mode,
             .on_select = opts.on_select,
             .on_activate = opts.on_activate,
         };
@@ -254,21 +264,27 @@ pub const ListBox = struct {
         if (i != null) self.base.a11yItemMoved();
     }
 
-    /// Scrolls so item `i` is fully visible.
+    /// Changes how vertical scrolling follows the current row (takes effect on the next move
+    /// or `ensureVisible` call).
+    pub fn setScrollMode(self: *ListBox, mode: ScrollMode) void {
+        self.scroll_mode = mode;
+    }
+
+    /// Scrolls so item `i` is visible (according to `scroll_mode`).
     pub fn ensureVisible(self: *ListBox, i: usize) void {
+        self.ensureVisibleDir(i, .any);
+    }
+
+    fn ensureVisibleDir(self: *ListBox, i: usize, dir: RevealDir) void {
         const rh = self.rowHeight();
         const view = self.viewHeight();
         if (view <= 0) {
-            self.reveal_pending = i; // not laid out yet: arrange will do it
+            self.reveal_pending = .{ .row = i, .dir = dir }; // not laid out yet: arrange will do it
             return;
         }
         self.reveal_pending = null;
         const top = @as(f32, @floatFromInt(i)) * rh;
-        if (top < self.offset) {
-            self.setOffset(top);
-        } else if (top + rh > self.offset + view) {
-            self.setOffset(top + rh - view);
-        }
+        self.setOffset(scrollbar_mod.revealOffset(f32, self.scroll_mode, dir, self.offset, top, rh, view));
     }
 
     /// Makes `i` the current row and scrolls it to the middle of the view (now, or once the
@@ -284,6 +300,7 @@ pub const ListBox = struct {
         const view = self.viewHeight();
         if (view <= 0) return;
         self.center_pending = false;
+        self.reveal_pending = null;
         const rh = self.rowHeight();
         self.setOffset(@as(f32, @floatFromInt(c)) * rh - (view - rh) / 2);
     }
@@ -305,6 +322,11 @@ pub const ListBox = struct {
 
     /// Moves the current row as the keyboard would (`mods` decide how selection follows).
     pub fn moveCurrent(self: *ListBox, i: usize, mods: @import("../platform/root.zig").Mods) void {
+        self.moveCurrentDir(i, mods, .any);
+    }
+
+    /// Like `moveCurrent`, with a reveal direction hint for `.center` scroll mode.
+    pub fn moveCurrentDir(self: *ListBox, i: usize, mods: @import("../platform/root.zig").Mods, dir: RevealDir) void {
         const n = self.count();
         if (n == 0) return;
         const idx = @min(i, n - 1);
@@ -325,7 +347,7 @@ pub const ListBox = struct {
             self.anchor = idx;
         }
         self.current = idx;
-        self.ensureVisible(idx);
+        self.ensureVisibleDir(idx, dir);
         self.base.invalidate();
         self.base.a11yItemMoved();
         if (changed) self.on_select.call(self);
@@ -404,7 +426,7 @@ pub const ListBox = struct {
         self.vbar.base.arrange(ui, .{ .x = b.w - t - 1, .y = 1, .w = t, .h = b.h - 2 });
         if (self.center_pending) self.centerCurrent();
         // Only a pending request: a relayout must not undo the user's scrolling.
-        if (self.reveal_pending) |i| if (i < self.count()) self.ensureVisible(i);
+        if (self.reveal_pending) |r| if (r.row < self.count()) self.ensureVisibleDir(r.row, r.dir);
     }
 
     fn paint(w: *Widget, ctx: *core.PaintContext) void {
@@ -474,7 +496,7 @@ pub const ListBox = struct {
                 }
                 // Dragging with the button down moves a single selection along.
                 if (self.pressed != null and !self.dropdown and !self.multiple and m.buttons.left) {
-                    if (r) |row| if (row != self.current) self.moveCurrent(row, .{});
+                    if (r) |row| if (row != self.current) self.moveCurrentDir(row, .{}, .edge);
                 }
             },
             .pointer_leave => {
@@ -496,7 +518,7 @@ pub const ListBox = struct {
                         self.base.a11yItemMoved();
                         self.on_select.call(self);
                     } else {
-                        self.moveCurrent(row, if (self.multiple) b.mods else .{});
+                        self.moveCurrentDir(row, if (self.multiple) b.mods else .{}, .edge);
                     }
                     if (b.clicks == 2) self.on_activate.call(self);
                 }
@@ -554,7 +576,12 @@ pub const ListBox = struct {
             else => null,
         };
         if (target) |t| {
-            self.moveCurrent(t, mods);
+            const dir: RevealDir = switch (k.key) {
+                .up => .up,
+                .down => .down,
+                else => .any,
+            };
+            self.moveCurrentDir(t, mods, dir);
             ctx.handle();
             return;
         }

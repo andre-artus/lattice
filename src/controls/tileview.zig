@@ -15,7 +15,10 @@ const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
 const platform = @import("../platform/root.zig");
-const ScrollBar = @import("scrollbar.zig").ScrollBar;
+const scrollbar_mod = @import("scrollbar.zig");
+const ScrollBar = scrollbar_mod.ScrollBar;
+const ScrollMode = scrollbar_mod.ScrollMode;
+const RevealDir = scrollbar_mod.RevealDir;
 const Widget = core.Widget;
 const Ui = core.Ui;
 
@@ -90,6 +93,7 @@ pub const TileView = struct {
     fit: gfx.Fit,
     prefetch_rows: usize,
     multiple: bool,
+    scroll_mode: ScrollMode,
     selected: std.DynamicBitSetUnmanaged = .{},
     /// The keyboard focus tile.
     current: ?usize = null,
@@ -106,7 +110,9 @@ pub const TileView = struct {
     /// What `Source.visible` was last told.
     reported: ?[2]Range = null,
     /// A tile to scroll into view once laid out (`ensureVisible` before then).
-    reveal_pending: ?usize = null,
+    reveal_pending: ?RevealPending = null,
+
+    const RevealPending = struct { tile: usize, dir: RevealDir };
 
     pub const Options = struct {
         /// Required: the tiles. See `Source.of`.
@@ -127,6 +133,9 @@ pub const TileView = struct {
         prefetch_rows: usize = 2,
         /// Ctrl+click and Shift+click select several tiles.
         multiple: bool = false,
+        /// How vertical scrolling follows the current tile (`.edge`: only at the viewport
+        /// edges; `.center`: keep its row near the vertical middle).
+        scroll_mode: ScrollMode = .edge,
         selected: ?usize = null,
         /// The selection changed (click, arrows).
         on_select: core.Callback(*TileView) = .none,
@@ -176,6 +185,7 @@ pub const TileView = struct {
             .fit = opts.fit,
             .prefetch_rows = opts.prefetch_rows,
             .multiple = opts.multiple,
+            .scroll_mode = opts.scroll_mode,
             .vbar = vbar,
             .on_select = opts.on_select,
             .on_activate = opts.on_activate,
@@ -283,21 +293,27 @@ pub const TileView = struct {
         return self.rowsRange(0);
     }
 
-    /// Scrolls so tile `i` is fully visible.
+    /// Changes how vertical scrolling follows the current tile (takes effect on the next
+    /// move or `ensureVisible` call).
+    pub fn setScrollMode(self: *TileView, mode: ScrollMode) void {
+        self.scroll_mode = mode;
+    }
+
+    /// Scrolls so tile `i` is visible (according to `scroll_mode`).
     pub fn ensureVisible(self: *TileView, i: usize) void {
+        self.ensureVisibleDir(i, .any);
+    }
+
+    fn ensureVisibleDir(self: *TileView, i: usize, dir: RevealDir) void {
         const view = self.viewRect().h;
         if (view <= 0 or self.geo.tile_h <= 0) {
-            self.reveal_pending = i; // not laid out yet: arrange will do it
+            self.reveal_pending = .{ .tile = i, .dir = dir }; // not laid out yet: arrange will do it
             return;
         }
         self.reveal_pending = null;
         const top = @as(f32, @floatFromInt(i / self.geo.cols)) * self.stride();
-        const bottom = top + self.geo.tile_h + 2 * self.spacing;
-        if (top < self.offset) {
-            self.setOffset(top);
-        } else if (bottom > self.offset + view) {
-            self.setOffset(bottom - view);
-        }
+        const item_h = self.geo.tile_h + 2 * self.spacing;
+        self.setOffset(scrollbar_mod.revealOffset(f32, self.scroll_mode, dir, self.offset, top, item_h, view));
     }
 
     pub fn setOffset(self: *TileView, y: f32) void {
@@ -312,6 +328,10 @@ pub const TileView = struct {
 
     /// Moves the current tile as the keyboard would (`mods` decide how selection follows).
     pub fn moveCurrent(self: *TileView, i: usize, mods: platform.Mods) void {
+        self.moveCurrentDir(i, mods, .any);
+    }
+
+    fn moveCurrentDir(self: *TileView, i: usize, mods: platform.Mods, dir: RevealDir) void {
         const n = self.count();
         if (n == 0) return;
         const idx = @min(i, n - 1);
@@ -332,7 +352,7 @@ pub const TileView = struct {
             self.anchor = idx;
         }
         self.current = idx;
-        self.ensureVisible(idx);
+        self.ensureVisibleDir(idx, dir);
         self.base.invalidate();
         self.base.a11yItemMoved();
         if (changed) self.on_select.call(self);
@@ -474,7 +494,7 @@ pub const TileView = struct {
         const t = ui.theme.scrollbar_size;
         self.vbar.base.arrange(ui, .{ .x = v.right(), .y = v.y, .w = t, .h = v.h });
         // Only a pending request: a relayout must not undo the user's scrolling.
-        if (self.reveal_pending) |i| if (i < self.count()) self.ensureVisible(i);
+        if (self.reveal_pending) |r| if (r.tile < self.count()) self.ensureVisibleDir(r.tile, r.dir);
         self.reportVisible();
     }
 
@@ -572,7 +592,7 @@ pub const TileView = struct {
                     self.base.a11yItemMoved();
                     self.on_select.call(self);
                 } else {
-                    self.moveCurrent(i, if (self.multiple) b.mods else .{});
+                    self.moveCurrentDir(i, if (self.multiple) b.mods else .{}, .edge);
                 }
                 if (b.clicks == 2) self.on_activate.call(self);
                 w.invalidate();
@@ -621,7 +641,14 @@ pub const TileView = struct {
             else => null,
         };
         if (target) |t| {
-            self.moveCurrent(t, mods);
+            const dir: RevealDir = switch (k.key) {
+                .up => .up,
+                .down => .down,
+                .left => if (has and t / cols < cur / cols) .up else .edge,
+                .right => if (has and t / cols > cur / cols) .down else .edge,
+                else => .any,
+            };
+            self.moveCurrentDir(t, mods, dir);
             ctx.handle();
             return;
         }

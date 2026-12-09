@@ -519,9 +519,10 @@ source with owned strings: `append`, `clear`, then `.source = list.source()`.
 Other ListBox settings:
 
 - **Options:** `multiple` (Ctrl- and Shift-click), `selected`, `visible_rows` (preferred
-  height), `on_select`, and `on_activate` (Enter or a double click).
-- **Methods:** `selectedIndex`, `isSelected(i)`, `setSelectedIndex`, `ensureVisible`, and
-  `itemAt(point)` (the row under a point, for a right-click menu).
+  height), `scroll_mode` (`.edge` default, or `.center` to keep the current row near the
+  vertical middle while navigating), `on_select`, and `on_activate` (Enter or a double click).
+- **Methods:** `selectedIndex`, `isSelected(i)`, `setSelectedIndex`, `ensureVisible`,
+  `setScrollMode`, and `itemAt(point)` (the row under a point, for a right-click menu).
 
 `ComboBox` drops down a list below a field:
 
@@ -536,7 +537,8 @@ try lt.ComboBox.create(gpa, .{
 ```
 
 Read the choice with `selectedIndex()`, `selectedText()` or `text()` (editable). Change
-it with `setSelected` and `setItems`.
+it with `setSelected` and `setItems`. `scroll_mode` (or `setScrollMode`) controls how the
+open drop-down list follows keyboard navigation (`.edge` or `.center`).
 
 `TreeView` also works on demand. `tree.add(parent, text)` returns a node, and
 `setExpanded` opens it. A node marked `lazy` calls `on_expand` the first time it opens,
@@ -556,7 +558,8 @@ so the app can add its children then.
   without calling `on_select`. `reveal(node)` does the same without selecting.
   `shownAncestor(node)` is the row that shows a node: the node itself, or its topmost
   collapsed ancestor. Use it to highlight something that may be inside a collapsed branch
-  without opening the branch.
+  without opening the branch. `scroll_mode` (or `setScrollMode`) picks `.edge` or
+  `.center` vertical scrolling.
 - **Expanding and activating:** clicking a chevron or double-clicking a branch row toggles
   it without calling `on_activate`. Double-clicking a leaf calls `on_activate`. `Enter`
   calls `on_activate` when set, or toggles a branch when `on_activate` is unset.
@@ -593,7 +596,8 @@ does this for 10,000 tiles.
 - **Selection** works like ListBox (`multiple`, `selected`, `on_select`, `on_activate`),
   and the arrow keys move in both directions.
 - **Methods:** `selectedIndex`, `isSelected(i)`, `setSelectedIndex`, `ensureVisible`,
-  `setTileSize`, `visibleRange`, `tileRect`.
+  `setScrollMode`, `setTileSize`, `visibleRange`, `tileRect` (and `scroll_mode` in
+  `Options`).
 
 ### SVG: thumbnails and SvgView
 
@@ -836,7 +840,7 @@ From code:
 | `setFrozen(rows, cols)` | changes the frozen panes |
 | `currentCell`, `setCurrent`, `selectAll`, `isSelected` | the current cell and selection |
 | `addColumn`, `removeColumn`, `moveColumn`, `setColumnWidth`, `autofit` | columns |
-| `scrollToRow`, `scrollToColumn` | scrolling |
+| `scrollToRow`, `scrollToColumn`, `setScrollMode` | scrolling (`scroll_mode`: `.edge` or `.center`) |
 
 [`examples/grid_million.zig`](../examples/grid_million.zig) shows all of this on up to
 five million generated rows.

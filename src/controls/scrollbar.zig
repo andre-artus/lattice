@@ -8,6 +8,46 @@ const core = @import("../core/root.zig");
 const Widget = core.Widget;
 const Ui = core.Ui;
 
+/// How a scrollable control reveals the current row or item when it moves.
+pub const ScrollMode = enum {
+    /// Scroll only when the item would leave the visible area (the default).
+    edge,
+    /// Keep the current item near the vertical middle of the visible area while
+    /// navigating, letting it walk to the edges near the start and end of the content.
+    center,
+};
+
+/// Internal hint for how a reveal was triggered (drives non-reversing `.center` mode).
+pub const RevealDir = enum {
+    /// Keep in view at the nearest edge (mouse clicks/drags, same-row horizontal moves).
+    edge,
+    /// Step toward lower offsets (Up arrow, parent, wrapping to previous tile row).
+    up,
+    /// Step toward higher offsets (Down arrow, first child, wrapping to next tile row).
+    down,
+    /// Jump or programmatic reveal (PageUp/PageDown, Home/End, type-ahead, API calls).
+    any,
+};
+
+/// Computes the unclamped target scroll offset to reveal an item spanning
+/// `[item_top, item_top + item_h]` inside a viewport of height `view_h` currently
+/// scrolled to `offset`. Callers clamp the result to `[0, max_offset]`.
+pub fn revealOffset(comptime T: type, mode: ScrollMode, dir: RevealDir, offset: T, item_top: T, item_h: T, view_h: T) T {
+    const item_bottom = item_top + item_h;
+    if (mode == .edge or dir == .edge) {
+        if (item_top < offset) return item_top;
+        if (item_bottom > offset + view_h) return item_bottom - view_h;
+        return offset;
+    }
+    const centered = item_top - @max(@as(T, 0), view_h - item_h) / 2;
+    return switch (dir) {
+        .edge => unreachable,
+        .any => centered,
+        .down => if (item_top < offset or item_bottom > offset + view_h) centered else @max(offset, centered),
+        .up => if (item_top < offset or item_bottom > offset + view_h) centered else @min(offset, centered),
+    };
+}
+
 pub const ScrollBar = struct {
     base: Widget,
     axis: Axis,
@@ -183,3 +223,37 @@ pub const ScrollBar = struct {
         return .{ .role = .scroll_bar };
     }
 };
+
+test "revealOffset: edge and non-reversing sticky center" {
+    const eq = std.testing.expectEqual;
+    // Viewport 320 (10 rows of 32); centered offset for row r is r*32 - 144.
+    // Edge mode: unchanged while inside, nudged at top/bottom.
+    try eq(@as(f32, 64), revealOffset(f32, .edge, .down, 64, 128, 32, 320));
+    try eq(@as(f32, 32), revealOffset(f32, .edge, .up, 64, 32, 32, 320));
+    try eq(@as(f32, 96), revealOffset(f32, .edge, .down, 64, 384, 32, 320));
+
+    // Center mode walking down from top: rows 0..4 stay at 0, row 5 starts centering.
+    try eq(@as(f32, 0), revealOffset(f32, .center, .down, 0, 128, 32, 320));
+    try eq(@as(f32, 16), revealOffset(f32, .center, .down, 0, 160, 32, 320));
+    try eq(@as(f32, 48), revealOffset(f32, .center, .down, 16, 192, 32, 320));
+
+    // Non-reversing when off-center: pressing Down in top half never scrolls up,
+    // and pressing Up in bottom half never scrolls down.
+    try eq(@as(f32, 320), revealOffset(f32, .center, .down, 320, 384, 32, 320));
+    try eq(@as(f32, 320), revealOffset(f32, .center, .up, 320, 544, 32, 320));
+    // Once Up reaches/passes the middle (row 14: centered = 304 < 320), it scrolls up.
+    try eq(@as(f32, 304), revealOffset(f32, .center, .up, 320, 448, 32, 320));
+
+    // Off-screen target (e.g. after mouse-wheel scrolling) centers immediately.
+    try eq(@as(f32, 208), revealOffset(f32, .center, .down, 640, 352, 32, 320));
+    try eq(@as(f32, 496), revealOffset(f32, .center, .up, 0, 640, 32, 320));
+
+    // Click (.edge dir) keeps visible items put even in .center mode.
+    try eq(@as(f32, 320), revealOffset(f32, .center, .edge, 320, 576, 32, 320));
+
+    // Jump (.any dir) always centers, and f64 works identically.
+    try eq(@as(f64, 16), revealOffset(f64, .center, .any, 320, 160, 32, 320));
+
+    // Viewport shorter than one item aligns to the item's top.
+    try eq(@as(f32, 96), revealOffset(f32, .center, .any, 0, 96, 32, 20));
+}

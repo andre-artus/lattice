@@ -363,3 +363,80 @@ test "wheel scrolling, horizontal scrolling and shrinking data" {
     try expectEqual(@as(?dg.CellPos, null), g.currentCell());
     try f.window().paint();
 }
+
+test "scroll_mode .center keeps current row centered, stays steady on click and horizontal moves" {
+    var f: Fixture = .{};
+    try f.init(50);
+    defer f.deinit();
+    const g = f.grid;
+    g.setScrollMode(.center);
+    // body.h = 366, rh = 32 -> (366 - 32) / 2 = 167.
+    g.setCurrent(.{ .row = 0, .col = 0 });
+    f.ui.setFocus(g.widget());
+    f.ui.layoutIfNeeded();
+    try expectEqual(@as(f64, 0), g.offset_y);
+
+    // Rows 1..5 walk down without scrolling (5*32 - 167 = -7 <= 0).
+    for (0..5) |_| f.press(.down, .{});
+    try expectEqual(@as(usize, 5), g.currentCell().?.row);
+    try expectEqual(@as(f64, 0), g.offset_y);
+
+    // Row 6 hits the center (6*32 - 167 = 25); row 7 stays pinned at the center (57).
+    f.press(.down, .{});
+    try expectEqual(@as(usize, 6), g.currentCell().?.row);
+    try expectEqual(@as(f64, 25), g.offset_y);
+    f.press(.down, .{});
+    try expectEqual(@as(usize, 7), g.currentCell().?.row);
+    try expectEqual(@as(f64, 57), g.offset_y);
+
+    // End of list: clamped at max (50*32 - 366 = 1234); walking up stays at max until center.
+    f.press(.down, .{ .ctrl = true });
+    try expectEqual(@as(usize, 49), g.currentCell().?.row);
+    try expectEqual(@as(f64, 1234), g.offset_y);
+    for (0..5) |_| f.press(.up, .{});
+    try expectEqual(@as(usize, 44), g.currentCell().?.row);
+    try expectEqual(@as(f64, 1234), g.offset_y);
+    f.press(.up, .{});
+    try expectEqual(@as(usize, 43), g.currentCell().?.row);
+    try expectEqual(@as(f64, 43 * 32 - 167), g.offset_y);
+
+    // Programmatic jump centers row 20 (20*32 - 167 = 473).
+    g.setCurrent(.{ .row = 20, .col = 0 });
+    try expectEqual(@as(f64, 473), g.offset_y);
+
+    // Clicking a visible row near the bottom (row 24) keeps the viewport steady.
+    f.click(50, 33 + 24 * 32 - 473 + 16, .{});
+    try expectEqual(@as(usize, 24), g.currentCell().?.row);
+    try expectEqual(@as(f64, 473), g.offset_y);
+
+    // Horizontal movement on the same row does not jump vertically.
+    f.press(.right, .{});
+    try expectEqual(@as(usize, 1), g.currentCell().?.col);
+    try expectEqual(@as(f64, 473), g.offset_y);
+
+    // Non-reversing Up: walks back toward center without scrolling down, then sticks.
+    for (0..4) |_| f.press(.up, .{});
+    try expectEqual(@as(usize, 20), g.currentCell().?.row);
+    try expectEqual(@as(f64, 473), g.offset_y);
+    f.press(.up, .{});
+    try expectEqual(@as(usize, 19), g.currentCell().?.row);
+    try expectEqual(@as(f64, 19 * 32 - 167), g.offset_y);
+
+    // Wheeling the current row off-screen then pressing Down re-centers on the target.
+    g.setOffsetY(0);
+    f.press(.down, .{});
+    try expectEqual(@as(usize, 20), g.currentCell().?.row);
+    try expectEqual(@as(f64, 473), g.offset_y);
+
+    // Frozen rows: centers within the scrollable pane below the frozen rows.
+    g.setFrozen(2, 0);
+    f.ui.layoutIfNeeded();
+    // scrollViewH = 366 - 64 = 302 -> (302 - 32) / 2 = 135; row 10 is index 8 in scrollable pane.
+    g.setCurrent(.{ .row = 10, .col = 0 });
+    try expectEqual(@as(f64, 8 * 32 - 135), g.offset_y);
+    // Switching back to .edge restores edge-only scrolling.
+    g.setScrollMode(.edge);
+    const before = g.offset_y;
+    f.press(.down, .{});
+    try expectEqual(before, g.offset_y);
+}

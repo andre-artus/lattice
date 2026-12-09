@@ -195,6 +195,9 @@ const App = struct {
     fn onFreeze(self: *App, cb: *lt.CheckBox) void {
         self.grid.setFrozen(0, if (cb.state == .checked) 2 else 0);
     }
+    fn onCenter(self: *App, cb: *lt.CheckBox) void {
+        self.grid.setScrollMode(if (cb.state == .checked) .center else .edge);
+    }
     fn onTheme(self: *App, cb: *lt.ComboBox) void {
         self.ui.setThemeMode(switch (cb.selectedIndex() orelse 0) {
             0 => .system,
@@ -255,13 +258,14 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
         .layout = .{ .width = 150 },
     });
     const freeze = try lt.CheckBox.create(gpa, .{ .text = "F&reeze # and Name", .on_change = .of(App, app, App.onFreeze), .layout = .{ .align_y = .center } });
+    const center = try lt.CheckBox.create(gpa, .{ .text = "C&enter row", .on_change = .of(App, app, App.onCenter), .layout = .{ .align_y = .center } });
     const clear = try lt.Button.create(gpa, .{ .text = "&Clear sort", .on_click = .of(App, app, App.onClearSort) });
     const fit = try lt.Button.create(gpa, .{ .text = "&Fit columns", .on_click = .of(App, app, App.onFit) });
     const bar = try lt.Stack.create(gpa, .{
         .axis = .horizontal,
         .spacing = 8,
         .layout = .{ .row = 1 },
-        .children = &.{ rows.widget(), group.widget(), theme.widget(), clear.widget(), fit.widget(), freeze.widget() },
+        .children = &.{ rows.widget(), group.widget(), theme.widget(), clear.widget(), fit.widget(), freeze.widget(), center.widget() },
     });
 
     const root = try lt.Grid.create(gpa, .{

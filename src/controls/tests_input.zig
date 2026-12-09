@@ -498,3 +498,73 @@ test "icons: a text box's icon and clear button, an icon-only button, tree node 
     try expect(controls.Icon.eql(controls.icons.folder_open, n.currentIcon()));
     try expectEqual(2, f.pathsIn(all));
 }
+
+test "list box and combo box: scroll_mode .center keeps selection centered" {
+    var f: Fixture = .{};
+    // 328 tall - 2*4 pad_y = 320 view height (10 rows of 32 -> half = 144).
+    try f.init(300, 328);
+    defer f.deinit();
+    var names: [30][]const u8 = undefined;
+    var bufs: [30][8]u8 = undefined;
+    for (0..30) |i| names[i] = std.fmt.bufPrint(&bufs[i], "Item {d}", .{i}) catch unreachable;
+
+    const lb = try ListBox.create(gpa, .{ .items = &names, .selected = 0, .scroll_mode = .center });
+    f.ui.setRoot(lb.widget());
+    f.ui.setFocus(lb.widget());
+    f.ui.layoutIfNeeded();
+    try expectEqual(@as(f32, 0), lb.offset);
+
+    // Rows 1..4 walk down without scrolling; row 5 starts sticking at the center (16).
+    for (0..4) |_| f.press(.down, .{});
+    try expectEqual(@as(?usize, 4), lb.current);
+    try expectEqual(@as(f32, 0), lb.offset);
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 5), lb.current);
+    try expectEqual(@as(f32, 16), lb.offset);
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 6), lb.current);
+    try expectEqual(@as(f32, 48), lb.offset);
+
+    // Clicking visible row 9 near the bottom keeps the viewport steady.
+    f.click(50, 4 + 9 * 32 - 48 + 16);
+    try expectEqual(@as(?usize, 9), lb.current);
+    try expectEqual(@as(f32, 48), lb.offset);
+
+    // Up walks back toward the middle without scrolling down, then sticks at row 5.
+    for (0..3) |_| f.press(.up, .{});
+    try expectEqual(@as(?usize, 6), lb.current);
+    try expectEqual(@as(f32, 48), lb.offset);
+    f.press(.up, .{});
+    try expectEqual(@as(?usize, 5), lb.current);
+    try expectEqual(@as(f32, 16), lb.offset);
+
+    // End and Home clamp cleanly to bottom and top.
+    f.press(.end, .{});
+    try expectEqual(@as(?usize, 29), lb.current);
+    try expectEqual(@as(f32, 30 * 32 - 320), lb.offset);
+    f.press(.home, .{});
+    try expectEqual(@as(?usize, 0), lb.current);
+    try expectEqual(@as(f32, 0), lb.offset);
+
+    // ComboBox drop-down with .scroll_mode = .center centers on open and follows arrows.
+    const combo = try ComboBox.create(gpa, .{
+        .items = &names,
+        .selected = 15,
+        .max_rows = 8,
+        .scroll_mode = .center,
+        .layout = .{ .width = 200, .align_x = .start, .align_y = .start },
+    });
+    f.ui.setRoot(combo.widget());
+    f.ui.setFocus(combo.widget());
+    f.ui.layoutIfNeeded();
+    combo.open();
+    combo.popup.popupUi().?.layoutIfNeeded();
+    // 8 visible rows of 32 -> view = 256, half = 112; row 15 centered at 15*32 - 112 = 368.
+    try expectEqual(@as(f32, 368), combo.list.offset);
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 16), combo.list.current);
+    try expectEqual(@as(f32, 400), combo.list.offset);
+    f.press(.up, .{});
+    try expectEqual(@as(?usize, 15), combo.list.current);
+    try expectEqual(@as(f32, 368), combo.list.offset);
+}

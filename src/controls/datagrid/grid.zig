@@ -29,7 +29,10 @@ const std = @import("std");
 const gfx = @import("../../gfx/root.zig");
 const core = @import("../../core/root.zig");
 const platform = @import("../../platform/root.zig");
-const ScrollBar = @import("../scrollbar.zig").ScrollBar;
+const scrollbar_mod = @import("../scrollbar.zig");
+const ScrollBar = scrollbar_mod.ScrollBar;
+const ScrollMode = scrollbar_mod.ScrollMode;
+const RevealDir = scrollbar_mod.RevealDir;
 const TextBox = @import("../textbox.zig").TextBox;
 const ComboBox = @import("../combobox.zig").ComboBox;
 const DatePicker = @import("../datepicker.zig").DatePicker;
@@ -115,6 +118,7 @@ pub const DataGrid = struct {
     frozen_cols: usize,
     multi_select: bool,
     read_only: bool,
+    scroll_mode: ScrollMode,
     current: ?CellPos = null,
     /// Where Shift+click and Shift+arrows extend from.
     anchor: ?CellPos = null,
@@ -126,7 +130,7 @@ pub const DataGrid = struct {
     /// The cells' area (local coordinates), frozen panes included; set by arrange.
     body: gfx.Rect = .{},
     /// Scroll the current cell into view at the next arrange.
-    reveal_pending: bool = false,
+    reveal_pending: ?RevealDir = null,
     cache: Cache = .empty,
     cache_style: gfx.TextStyle = .{},
     frame: u32 = 0,
@@ -161,6 +165,9 @@ pub const DataGrid = struct {
         multi_select: bool = true,
         /// No editing even if the source takes it.
         read_only: bool = false,
+        /// How vertical scrolling follows the current row (`.edge`: only at the viewport
+        /// edges; `.center`: keep it near the vertical middle).
+        scroll_mode: ScrollMode = .edge,
         /// The sort changed (header click or `sortBy`/`setSort`).
         on_sort: core.Callback(*DataGrid) = .none,
         /// The current (keyboard) cell moved.
@@ -259,6 +266,7 @@ pub const DataGrid = struct {
             .frozen_cols = opts.frozen_cols,
             .multi_select = opts.multi_select,
             .read_only = opts.read_only,
+            .scroll_mode = opts.scroll_mode,
             .on_sort = opts.on_sort,
             .on_current_change = opts.on_current_change,
             .on_selection_change = opts.on_selection_change,
@@ -652,13 +660,17 @@ pub const DataGrid = struct {
 
     /// Makes `pos` current (clamped), selects it and scrolls it into view; no callbacks.
     pub fn setCurrent(self: *DataGrid, pos: ?CellPos) void {
-        _ = self.changeCurrent(pos);
+        self.setCurrentDir(pos, .any);
+    }
+
+    fn setCurrentDir(self: *DataGrid, pos: ?CellPos, dir: RevealDir) void {
+        _ = self.changeCurrentDir(pos, dir);
         self.selection.clear();
         if (self.current) |c| self.selection.set(self.base.gpa, .cell(c));
         self.anchor = self.current;
     }
 
-    fn changeCurrent(self: *DataGrid, pos: ?CellPos) bool {
+    fn changeCurrentDir(self: *DataGrid, pos: ?CellPos, dir: RevealDir) bool {
         var p = pos;
         if (p) |*c| {
             const n = self.rowCount();
@@ -672,7 +684,7 @@ pub const DataGrid = struct {
         }
         const same = if (p == null or self.current == null) (p == null and self.current == null) else p.?.eql(self.current.?);
         self.current = p;
-        if (p != null) self.revealCurrent();
+        if (p != null) self.revealCurrentDir(dir);
         self.base.invalidate();
         if (!same and p != null) self.base.a11yItemMoved();
         return !same;
@@ -680,14 +692,22 @@ pub const DataGrid = struct {
 
     /// Moves the current cell as a plain click or arrow key would (selects only it).
     pub fn moveCurrent(self: *DataGrid, pos: CellPos) void {
-        self.selectTo(pos, .{});
+        self.selectToDir(pos, .{}, .any);
+    }
+
+    fn moveCurrentDir(self: *DataGrid, pos: CellPos, dir: RevealDir) void {
+        self.selectToDir(pos, .{}, dir);
     }
 
     /// Moves the current cell to `pos`; with Shift the selection stretches from the anchor
     /// to it, with Ctrl a new rectangle starts there, otherwise only `pos` is selected.
     pub fn selectTo(self: *DataGrid, pos: CellPos, mods: platform.Mods) void {
+        self.selectToDir(pos, mods, .any);
+    }
+
+    fn selectToDir(self: *DataGrid, pos: CellPos, mods: platform.Mods, dir: RevealDir) void {
         const gpa = self.base.gpa;
-        const moved = self.changeCurrent(pos);
+        const moved = self.changeCurrentDir(pos, dir);
         const p = self.current orelse return;
         if (self.multi_select and mods.shift and self.anchor != null) {
             self.selection.setLast(gpa, .of(self.anchor.?, p));
@@ -747,20 +767,27 @@ pub const DataGrid = struct {
         if (self.editing != null) self.base.invalidateLayout() else self.base.invalidate();
     }
 
-    /// Scrolls so view row `row` is visible (at the top if it was above, at the bottom if
-    /// below). Frozen rows are always visible.
+    /// Changes how vertical scrolling follows the current row (takes effect on the next move
+    /// or `scrollToRow` call).
+    pub fn setScrollMode(self: *DataGrid, mode: ScrollMode) void {
+        self.scroll_mode = mode;
+    }
+
+    /// Scrolls so view row `row` is visible (according to `scroll_mode`). Frozen rows are
+    /// always visible.
     pub fn scrollToRow(self: *DataGrid, row: usize) void {
+        self.scrollToRowDir(row, .any);
+    }
+
+    fn scrollToRowDir(self: *DataGrid, row: usize, dir: RevealDir) void {
         if (self.body.h <= 0) return;
         const fr = self.frozenRows();
         if (row < fr) return;
         const rh: f64 = self.rowHeight();
-        const top = @as(f64, @floatFromInt(row - fr)) * rh;
         const view_h: f64 = self.scrollViewH();
-        if (top < self.offset_y) {
-            self.setOffsetY(top);
-        } else if (top + rh > self.offset_y + view_h) {
-            self.setOffsetY(top + rh - view_h);
-        }
+        if (view_h <= 0) return;
+        const top = @as(f64, @floatFromInt(row - fr)) * rh;
+        self.setOffsetY(scrollbar_mod.revealOffset(f64, self.scroll_mode, dir, self.offset_y, top, rh, view_h));
     }
 
     /// Scrolls so column `col` is visible (its left edge, if it is wider than the view).
@@ -777,12 +804,17 @@ pub const DataGrid = struct {
     }
 
     fn revealCurrent(self: *DataGrid) void {
+        self.revealCurrentDir(.any);
+    }
+
+    fn revealCurrentDir(self: *DataGrid, dir: RevealDir) void {
         const c = self.current orelse return;
         if (self.body.h <= 0 or (if (self.base.ui) |ui| ui.needs_layout else true)) {
-            self.reveal_pending = true;
+            self.reveal_pending = dir;
             return;
         }
-        self.scrollToRow(c.row);
+        self.reveal_pending = null;
+        self.scrollToRowDir(c.row, dir);
         self.scrollToColumn(c.col);
     }
 
@@ -1037,7 +1069,7 @@ pub const DataGrid = struct {
                 self.editor.select(text.len, text.len);
                 self.editing = .{ .pos = p, .kind = .text };
                 self.editor.base.setVisible(true);
-                self.revealCurrent();
+                self.revealCurrentDir(.edge);
                 ui.setFocus(&self.editor.base);
             },
             .choice => {
@@ -1052,7 +1084,7 @@ pub const DataGrid = struct {
                 self.chooser.setSelected(sel);
                 self.editing = .{ .pos = p, .kind = .choice };
                 self.chooser.base.setVisible(true);
-                self.revealCurrent();
+                self.revealCurrentDir(.edge);
                 ui.setFocus(&self.chooser.base);
                 ui.layoutIfNeeded();
                 self.chooser.open();
@@ -1066,7 +1098,7 @@ pub const DataGrid = struct {
                 de.box.select(n, n);
                 self.editing = .{ .pos = p, .kind = .date };
                 de.base.setVisible(true);
-                self.revealCurrent();
+                self.revealCurrentDir(.edge);
                 ui.setFocus(&de.box.base);
             },
             .time => {
@@ -1081,7 +1113,7 @@ pub const DataGrid = struct {
                 tb.select(n, n);
                 self.editing = .{ .pos = p, .kind = .time };
                 te.base.setVisible(true);
-                self.revealCurrent();
+                self.revealCurrentDir(.edge);
                 ui.setFocus(&tb.base);
             },
             .none => unreachable,
@@ -1452,10 +1484,10 @@ pub const DataGrid = struct {
         self.offset_x = std.math.clamp(ui.snap(self.offset_x), 0, @max(0, self.scrollExtentX() - self.scrollViewW()));
         _ = self.vbar.setValue(@floatCast(self.offset_y));
         _ = self.hbar.setValue(self.offset_x);
-        if (self.reveal_pending) {
-            self.reveal_pending = false;
+        if (self.reveal_pending) |dir| {
+            self.reveal_pending = null;
             if (self.current) |c| {
-                self.scrollToRow(c.row);
+                self.scrollToRowDir(c.row, dir);
                 self.scrollToColumn(c.col);
             }
         }
@@ -1902,14 +1934,14 @@ pub const DataGrid = struct {
             .header => |i| self.drag = .{ .press = .{ .col = i, .x = pd.pos.x, .shift = pd.mods.shift } },
             .cell => |p| {
                 if (self.groupAt(p.row)) |g| {
-                    self.selectTo(p, pd.mods);
+                    self.selectToDir(p, pd.mods, .edge);
                     if (pd.clicks == 2 or pd.pos.x < self.body.x + group_chevron_w) self.setGroupExpanded(p.row, !g.expanded);
                     ctx.handle();
                     w.invalidate();
                     return;
                 }
                 const was_current = if (self.current) |cur| cur.eql(p) else false;
-                self.selectTo(p, pd.mods);
+                self.selectToDir(p, pd.mods, .edge);
                 self.drag = .cells;
                 const kind = self.editorAt(p);
                 if (kind == .check and checkRect(self.cellRect(p)).inset(-3).contains(pd.pos) and pd.mods.only(.none)) {
@@ -1962,7 +1994,7 @@ pub const DataGrid = struct {
                 if (p.x >= self.body.right()) self.setOffsetX(self.offset_x + 24);
                 if (p.x < self.body.x + self.frozenW()) if (self.current) |cur| if (cur.col >= self.frozenCols()) self.setOffsetX(self.offset_x - 24);
                 switch (self.hitAt(q)) {
-                    .cell => |cp| if (self.current == null or !self.current.?.eql(cp)) self.selectTo(cp, .{ .shift = true }),
+                    .cell => |cp| if (self.current == null or !self.current.?.eql(cp)) self.selectToDir(cp, .{ .shift = true }, .edge),
                     else => {},
                 }
             },
@@ -1987,14 +2019,14 @@ pub const DataGrid = struct {
                 if (!self.commitEdit()) return;
                 const n = self.rowCount();
                 const row = if (k.mods.shift) e.pos.row -| 1 else @min(n - 1, e.pos.row + 1);
-                self.moveCurrent(.{ .row = row, .col = e.pos.col });
+                self.moveCurrentDir(.{ .row = row, .col = e.pos.col }, if (k.mods.shift) .up else .down);
             },
             .tab => {
                 ctx.handle();
                 if (!self.commitEdit()) return;
                 const m = self.columns.items.len;
                 const col = if (k.mods.shift) e.pos.col -| 1 else @min(m - 1, e.pos.col + 1);
-                self.moveCurrent(.{ .row = e.pos.row, .col = col });
+                self.moveCurrentDir(.{ .row = e.pos.row, .col = col }, .edge);
             },
             else => {},
         }
@@ -2040,7 +2072,14 @@ pub const DataGrid = struct {
             else => null,
         };
         if (target) |t| {
-            self.selectTo(t, .{ .shift = k.mods.shift });
+            const dir: RevealDir = switch (k.key) {
+                .up => if (ctrl) .any else .up,
+                .down => if (ctrl) .any else .down,
+                .left, .right => .edge,
+                .home, .end => if (ctrl) .any else .edge,
+                else => .any,
+            };
+            self.selectToDir(t, .{ .shift = k.mods.shift }, dir);
             // Moving up or left into the frozen panes also brings the rest back to its start.
             if (t.row < self.frozenRows() and (k.key == .up or k.key == .page_up or (k.key == .home and ctrl))) self.setOffsetY(0);
             if (t.col < self.frozenCols() and (k.key == .left or k.key == .home)) self.setOffsetX(0);
@@ -2077,7 +2116,7 @@ pub const DataGrid = struct {
                 ctx.handle();
             },
             .escape => if (plain and !self.selection.isSingleCell() and has) {
-                self.setCurrent(cur);
+                self.setCurrentDir(cur, .edge);
                 self.on_selection_change.call(self);
                 ctx.handle();
             },

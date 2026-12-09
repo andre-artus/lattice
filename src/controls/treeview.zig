@@ -15,7 +15,10 @@ const std = @import("std");
 const gfx = @import("../gfx/root.zig");
 const core = @import("../core/root.zig");
 const platform = @import("../platform/root.zig");
-const ScrollBar = @import("scrollbar.zig").ScrollBar;
+const scrollbar_mod = @import("scrollbar.zig");
+const ScrollBar = scrollbar_mod.ScrollBar;
+const ScrollMode = scrollbar_mod.ScrollMode;
+const RevealDir = scrollbar_mod.RevealDir;
 const icon_mod = @import("icon.zig");
 const Widget = core.Widget;
 const Ui = core.Ui;
@@ -68,6 +71,8 @@ pub const TreeView = struct {
     selected: ?*TreeNode = null,
     hot: ?usize = null,
     offset: f32 = 0,
+    scroll_mode: ScrollMode,
+    reveal_pending: ?RevealDir = null,
     vbar: *ScrollBar,
     on_select: core.Callback(*TreeView),
     /// True while `on_select` runs for a right click (selecting what a context menu will act
@@ -96,6 +101,9 @@ pub const TreeView = struct {
         on_activate: core.Callback(*TreeView) = .none,
         /// A node is about to show its children; fill a `lazy` node here.
         on_expand: core.Callback(*TreeView) = .none,
+        /// How vertical scrolling follows the selected row (`.edge`: only at the viewport
+        /// edges; `.center`: keep it near the vertical middle).
+        scroll_mode: ScrollMode = .edge,
         /// Disabled controls are greyed out, ignore input and are skipped by Tab.
         enabled: bool = true,
         layout: core.Layout = .{},
@@ -118,6 +126,7 @@ pub const TreeView = struct {
         errdefer vbar.base.destroy();
         self.* = .{
             .base = .init(&vtable, gpa, opts.layout),
+            .scroll_mode = opts.scroll_mode,
             .vbar = vbar,
             .on_select = opts.on_select,
             .on_activate = opts.on_activate,
@@ -203,6 +212,7 @@ pub const TreeView = struct {
         self.selected = null;
         self.hot = null;
         self.offset = 0;
+        self.reveal_pending = null;
         self.changed();
     }
 
@@ -347,19 +357,27 @@ pub const TreeView = struct {
 
     /// Expands every ancestor of `node`, selects it and scrolls to it (no callback).
     pub fn select(self: *TreeView, node: ?*TreeNode) void {
+        self.selectDir(node, .any);
+    }
+
+    fn selectDir(self: *TreeView, node: ?*TreeNode, dir: RevealDir) void {
         if (node) |n| {
             var cur = n.parent;
             while (cur) |c| : (cur = c.parent) self.setExpanded(c, true);
         }
         self.selected = node;
-        if (node) |n| self.scrollTo(n);
+        if (node) |n| self.scrollToDir(n, dir) else self.reveal_pending = null;
         self.base.invalidate();
         if (node != null) self.base.a11yItemMoved();
     }
 
     fn userSelect(self: *TreeView, node: *TreeNode) void {
+        self.userSelectDir(node, .any);
+    }
+
+    fn userSelectDir(self: *TreeView, node: *TreeNode, dir: RevealDir) void {
         const was = self.selected;
-        self.select(node);
+        self.selectDir(node, dir);
         if (was != node) self.on_select.call(self);
     }
 
@@ -412,20 +430,30 @@ pub const TreeView = struct {
         self.base.invalidate();
     }
 
+    /// Changes how vertical scrolling follows the selected row (takes effect on the next
+    /// move, `select`, or `reveal`).
+    pub fn setScrollMode(self: *TreeView, mode: ScrollMode) void {
+        self.scroll_mode = mode;
+    }
+
     /// Scrolls `node`'s row into view (if it is on a row).
     fn scrollTo(self: *TreeView, node: *const TreeNode) void {
+        self.scrollToDir(node, .any);
+    }
+
+    fn scrollToDir(self: *TreeView, node: *const TreeNode, dir: RevealDir) void {
         const i = self.rowOf(node) orelse return;
         const view = self.viewRect().h;
-        if (view <= 0) return;
+        if (view <= 0) {
+            if (self.selected == node) self.reveal_pending = dir;
+            return;
+        }
+        self.reveal_pending = null;
         const rh = self.rowHeight();
         // The rows may have just grown: let the scroll range catch up first.
         self.vbar.setRange(self.extent(), view);
         const top = @as(f32, @floatFromInt(i)) * rh;
-        if (top < self.offset) {
-            self.setOffset(top);
-        } else if (top + rh > self.offset + view) {
-            self.setOffset(top + rh - view);
-        }
+        self.setOffset(scrollbar_mod.revealOffset(f32, self.scroll_mode, dir, self.offset, top, rh, view));
     }
 
     fn rowAt(self: *TreeView, p: gfx.Point) ?usize {
@@ -469,6 +497,10 @@ pub const TreeView = struct {
         const b = w.localBounds();
         const t = ui.theme.scrollbar_size;
         self.vbar.base.arrange(ui, .{ .x = b.w - t - 1, .y = 1, .w = t, .h = b.h - 2 });
+        if (self.reveal_pending) |dir| {
+            self.reveal_pending = null;
+            if (self.selected) |s| self.scrollToDir(s, dir);
+        }
     }
 
     fn paint(w: *Widget, ctx: *core.PaintContext) void {
@@ -545,7 +577,7 @@ pub const TreeView = struct {
                     if (self.rowAt(b.pos)) |i| {
                         self.context_click = true;
                         defer self.context_click = false;
-                        self.userSelect(self.rows.items[i]);
+                        self.userSelectDir(self.rows.items[i], .edge);
                     }
                     return;
                 }
@@ -559,7 +591,7 @@ pub const TreeView = struct {
                     return;
                 }
                 const gen = self.mutation_gen;
-                self.userSelect(node);
+                self.userSelectDir(node, .edge);
                 if (self.mutation_gen != gen) return;
                 if (b.clicks == 2) {
                     if (node.hasChildren()) {
@@ -611,7 +643,12 @@ pub const TreeView = struct {
             else => null,
         };
         if (target) |i| {
-            self.userSelect(self.rows.items[i]);
+            const dir: RevealDir = switch (k.key) {
+                .up => .up,
+                .down => .down,
+                else => .any,
+            };
+            self.userSelectDir(self.rows.items[i], dir);
             ctx.handle();
             return;
         }
@@ -621,7 +658,7 @@ pub const TreeView = struct {
                 if (node.hasChildren() and !node.expanded) {
                     self.setExpanded(node, true);
                 } else if (node.expanded and node.children.items.len > 0) {
-                    self.userSelect(node.children.items[0]);
+                    self.userSelectDir(node.children.items[0], .down);
                 }
                 ctx.handle();
             },
@@ -629,7 +666,7 @@ pub const TreeView = struct {
                 if (node.expanded) {
                     self.setExpanded(node, false);
                 } else if (node.parent) |p| {
-                    self.userSelect(p);
+                    self.userSelectDir(p, .up);
                 }
                 ctx.handle();
             },
@@ -643,7 +680,7 @@ pub const TreeView = struct {
             },
             .numpad_multiply => {
                 _ = self.expandAll(node, .{});
-                self.scrollTo(node);
+                self.scrollToDir(node, .edge);
                 ctx.handle();
             },
             else => {},

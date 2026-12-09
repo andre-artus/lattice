@@ -321,3 +321,53 @@ test "a relayout keeps the scroll position the user chose" {
     try expectEqual(@as(f32, 0), tv.offset);
     try expectEqual(@as(f32, 0), lb.offset);
 }
+
+test "tile view: scroll_mode .center centers rows on vertical navigation and row wraps" {
+    var f: Fixture = .{};
+    // 400 wide -> 2 cols, tile_h = 207.5, spacing = 8, stride = 215.5, item_h = 223.5.
+    // 700 tall -> half = (700 - 223.5) / 2 = 238.25.
+    try f.init(400, 700);
+    defer f.deinit();
+    var g = try makeGallery(40);
+    defer g.image.release();
+    const tv = try controls.TileView.create(gpa, .{ .source = g.source(), .scroll_mode = .center });
+    f.ui.setRoot(tv.widget());
+    f.clickTile(tv, 0, .{});
+    try expectEqual(@as(f32, 0), tv.offset);
+
+    // Row 1 centered is 215.5 - 238.25 < 0 -> stays at 0.
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 2), tv.current);
+    try expectEqual(@as(f32, 0), tv.offset);
+
+    // Row 2 centered is 431 - 238.25 = 192.75 (snapped to 193).
+    f.press(.down, .{});
+    try expectEqual(@as(?usize, 4), tv.current);
+    const row2_off = tv.offset;
+    try expectEqual(@as(f32, 193), row2_off);
+
+    // Right on the same row stays put; Right wrapping to row 3 scrolls to center row 3.
+    f.press(.right, .{});
+    try expectEqual(@as(?usize, 5), tv.current);
+    try expectEqual(row2_off, tv.offset);
+    f.press(.right, .{});
+    try expectEqual(@as(?usize, 6), tv.current);
+    const row3_off = tv.offset;
+    try expect(row3_off > row2_off);
+
+    // Clicking a visible tile on the row below center (row 4, tile 8) keeps the viewport steady.
+    f.clickTile(tv, 8, .{});
+    try expectEqual(@as(?usize, 8), tv.current);
+    try expectEqual(row3_off, tv.offset);
+
+    // Left/Right on that off-center row keeps viewport steady, and Up walks back without scrolling down.
+    f.press(.right, .{});
+    try expectEqual(@as(?usize, 9), tv.current);
+    try expectEqual(row3_off, tv.offset);
+    f.press(.up, .{});
+    try expectEqual(@as(?usize, 7), tv.current);
+    try expectEqual(row3_off, tv.offset);
+    f.press(.up, .{});
+    try expectEqual(@as(?usize, 5), tv.current);
+    try expectEqual(row2_off, tv.offset);
+}

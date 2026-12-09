@@ -11,6 +11,9 @@ const platform = @import("../platform/root.zig");
 const core = @import("../core/root.zig");
 const listbox = @import("listbox.zig");
 const ListBox = listbox.ListBox;
+const scrollbar_mod = @import("scrollbar.zig");
+const ScrollMode = scrollbar_mod.ScrollMode;
+const RevealDir = scrollbar_mod.RevealDir;
 const TextBox = @import("textbox.zig").TextBox;
 const Widget = core.Widget;
 const Ui = core.Ui;
@@ -48,6 +51,8 @@ pub const ComboBox = struct {
         placeholder: []const u8 = "",
         /// The most rows the open list shows before it scrolls.
         max_rows: usize = 10,
+        /// How vertical scrolling follows the highlighted row in the open drop-down list.
+        scroll_mode: ScrollMode = .edge,
         /// The selection changed (editable: or the text did).
         on_change: core.Callback(*ComboBox) = .none,
         /// The (drop-down list) combo box lost keyboard focus.
@@ -93,6 +98,7 @@ pub const ComboBox = struct {
         try self.items.appendAll(gpa, opts.items);
         self.list = try ListBox.create(gpa, .{
             .source = self.items.source(),
+            .scroll_mode = opts.scroll_mode,
             .dropdown = true,
             .on_activate = .of(ComboBox, self, onPick),
         });
@@ -182,6 +188,11 @@ pub const ComboBox = struct {
     /// Whether the list is showing.
     pub fn isOpen(self: *const ComboBox) bool {
         return self.popup.isOpen();
+    }
+
+    /// Changes how vertical scrolling follows the highlighted row in the open drop-down list.
+    pub fn setScrollMode(self: *ComboBox, mode: ScrollMode) void {
+        self.list.setScrollMode(mode);
     }
 
     /// Opens the list under the combo box.
@@ -289,7 +300,12 @@ pub const ComboBox = struct {
             else => return false,
         };
         if (open_) {
-            self.list.moveCurrent(next, .{});
+            const dir: RevealDir = switch (key) {
+                .up => .up,
+                .down => .down,
+                else => .any,
+            };
+            self.list.moveCurrentDir(next, .{}, dir);
         } else if (next != self.selected) {
             self.setSelected(next);
             if (self.text_box) |tb| tb.selectAll();

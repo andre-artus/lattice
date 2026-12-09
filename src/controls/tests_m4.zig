@@ -1213,3 +1213,65 @@ test "safety: button destroying itself on click, Ui.runPosted destroying Ui, Tre
         try expect(a11y_tree.navigate(stale_node, .parent) == null);
     }
 }
+
+test "tree view: scroll_mode .center keeps selection centered and stays steady on click" {
+    var f: Fixture = .{};
+    // 328 tall - 2*4 pad_y = 320 view height (10 rows of 32 -> half = 144).
+    try f.init(300, 328);
+    defer f.deinit();
+    const tv = try controls.TreeView.create(gpa, .{ .scroll_mode = .center });
+    var nodes: [25]*controls.TreeNode = undefined;
+    var buf: [16]u8 = undefined;
+    for (0..25) |i| {
+        nodes[i] = try tv.add(null, std.fmt.bufPrint(&buf, "Node {d}", .{i}) catch unreachable);
+    }
+    const child = try tv.add(nodes[10], "Child 0");
+    nodes[10].expanded = true;
+
+    // Selecting before first layout defers and centers once laid out.
+    tv.select(nodes[15]);
+    f.ui.setRoot(tv.widget());
+    f.ui.setFocus(tv.widget());
+    f.layout();
+    // nodes[15] is at flat row 16 (child sits under nodes[10]); centered = 16*32 - 144 = 368.
+    try expectEqual(@as(f32, 368), tv.offset);
+
+    // Jump to top and walk down: rows 0..4 stay at 0, row 5 centers at 16.
+    f.press(.home, .{});
+    try expectEqual(@as(f32, 0), tv.offset);
+    for (0..4) |_| f.press(.down, .{});
+    try expectEqual(@as(f32, 0), tv.offset);
+    f.press(.down, .{});
+    try expectEqual(@as(f32, 16), tv.offset);
+    f.press(.down, .{});
+    try expectEqual(@as(f32, 48), tv.offset);
+
+    // Click visible row 9 (nodes[9]) near the bottom: viewport does not jump.
+    f.click(60, 4 + 9 * 32 - 48 + 16);
+    try expectEqual(nodes[9], tv.selected.?);
+    try expectEqual(@as(f32, 48), tv.offset);
+
+    // Non-reversing Up walks back toward center without scrolling down, then sticks.
+    for (0..3) |_| f.press(.up, .{});
+    try expectEqual(nodes[6], tv.selected.?);
+    try expectEqual(@as(f32, 48), tv.offset);
+    f.press(.up, .{});
+    try expectEqual(nodes[5], tv.selected.?);
+    try expectEqual(@as(f32, 16), tv.offset);
+
+    // Right from expanded branch steps into child (downward) and Left returns to parent (upward).
+    tv.select(nodes[10]);
+    try expectEqual(@as(f32, 10 * 32 - 144), tv.offset);
+    f.press(.right, .{});
+    try expectEqual(child, tv.selected.?);
+    try expectEqual(@as(f32, 11 * 32 - 144), tv.offset);
+    f.press(.left, .{});
+    try expectEqual(nodes[10], tv.selected.?);
+    try expectEqual(@as(f32, 10 * 32 - 144), tv.offset);
+
+    // Switching back to .edge disables centering.
+    tv.setScrollMode(.edge);
+    const before = tv.offset;
+    f.press(.down, .{});
+    try expectEqual(before, tv.offset);
+}

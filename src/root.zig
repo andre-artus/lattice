@@ -42,6 +42,7 @@ pub const Grid = controls.Grid;
 pub const Track = controls.Track;
 pub const TextBox = controls.TextBox;
 pub const ScrollBar = controls.ScrollBar;
+pub const ScrollMode = controls.ScrollMode;
 pub const ScrollView = controls.ScrollView;
 pub const ListBox = controls.ListBox;
 pub const ListSource = controls.ListSource;

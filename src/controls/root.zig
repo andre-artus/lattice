@@ -18,6 +18,7 @@ pub const Track = @import("grid.zig").Track;
 pub const TextBox = @import("textbox.zig").TextBox;
 pub const TextEdit = @import("text_edit.zig").TextEdit;
 pub const ScrollBar = @import("scrollbar.zig").ScrollBar;
+pub const ScrollMode = @import("scrollbar.zig").ScrollMode;
 pub const ScrollView = @import("scrollview.zig").ScrollView;
 pub const ListBox = @import("listbox.zig").ListBox;
 pub const ListSource = @import("listbox.zig").Source;
@@ -61,6 +62,7 @@ pub const SortDirection = datagrid.SortDirection;
 
 test {
     _ = @import("grid.zig");
+    _ = @import("scrollbar.zig");
     _ = @import("text_edit.zig");
     _ = @import("menu.zig");
     _ = datagrid;
