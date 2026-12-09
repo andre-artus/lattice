@@ -1107,7 +1107,7 @@ pub const DataGrid = struct {
                 te.setLocale(col.format.locale);
                 te.prepare();
                 te.setTime(if (v == .time) v.time else null);
-                const tb = te.combo.text_box.?;
+                const tb = te.box;
                 if (initial) |t| tb.setText(t) catch return false;
                 const n = tb.text().len;
                 tb.select(n, n);
@@ -1133,7 +1133,7 @@ pub const DataGrid = struct {
                 break :blk true;
             },
             .date => self.date_editor.box.text(),
-            .time => self.time_editor.combo.text(),
+            .time => self.time_editor.text(),
         };
         if (!self.storeText(e.pos, text, true)) return false;
         self.endEdit();
@@ -1160,7 +1160,7 @@ pub const DataGrid = struct {
         }
         self.chooser.close();
         self.date_editor.close();
-        self.time_editor.combo.close();
+        self.time_editor.close();
         self.editor.base.setVisible(false);
         self.chooser.base.setVisible(false);
         self.date_editor.base.setVisible(false);

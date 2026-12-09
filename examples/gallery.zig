@@ -333,9 +333,9 @@ fn buildBasics(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     } })).widget() });
 
     const dates = try lt.GroupBox.create(gpa, .{ .text = "Date and time", .content = (try lt.Stack.create(gpa, .{ .spacing = 6, .children = &.{
-        try label(gpa, "Due date (type it, or Alt+Down for the calendar)"),
+        try label(gpa, "Due date (type, Up/Down on year/month/day, or Alt+Down)"),
         (try lt.DatePicker.create(gpa, .{ .on_change = .of(App, app, App.onDate) })).widget(),
-        try label(gpa, "Start time (type \"930\" or \"2:30 pm\", or pick)"),
+        try label(gpa, "Start time (type, Up/Down on hour/min, or Alt+Down)"),
         (try lt.TimePicker.create(gpa, .{ .on_change = .of(App, app, App.onTime) })).widget(),
     } })).widget() });
     const calendar = try lt.GroupBox.create(gpa, .{ .text = "Calendar", .content = (try lt.Calendar.create(gpa, .{ .on_pick = .of(App, app, App.onCalendar) })).widget() });

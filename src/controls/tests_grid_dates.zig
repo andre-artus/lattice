@@ -175,11 +175,12 @@ test "date cells: typing, Enter, invalid text, Escape, clearing" {
     try expectEqual(dg.CellPos{ .row = 1, .col = 1 }, g.currentCell().?);
     try expectEqual(@as(u32, 1), f.changed);
 
-    // Enter opens the editor on the value; invalid text keeps it open; Escape drops it.
+    // Enter opens the editor on the value; invalid characters are blocked and incomplete text keeps it open; Escape drops it.
     f.press(.enter, .{});
     try expect(g.isEditing());
     try expectEqualStrings("2026-09-04", g.date_editor.box.text());
     f.retype("31 Febtember");
+    try expectEqualStrings("31 m", g.date_editor.box.text()); // "Febte" blocked for day 31; 'm' matches Mar/May; "ber" blocked
     f.press(.enter, .{});
     try expect(g.isEditing());
     f.press(.escape, .{});
@@ -239,9 +240,9 @@ test "date cells: the calendar drop-down" {
     try expect(!g.isEditing());
     try expect(f.table.due[2].?.eql(d(2026, 9, 8)));
 
-    // Down while the calendar is closed steps a day.
+    // Up while the calendar is closed steps a day forward.
     f.press(.f2, .{});
-    f.press(.down, .{});
+    f.press(.up, .{});
     f.press(.enter, .{});
     try expect(f.table.due[2].?.eql(d(2026, 9, 9)));
 }
@@ -259,23 +260,26 @@ test "time cells: typing, the list, stepping" {
     try expect(f.table.start[0].eql(tm(9, 30)));
     try expectEqualStrings("09:30", f.text(0, 2));
 
-    // Row 1 starts 08:25. The list (every 15 minutes) opens at the nearest time, 08:30.
+    // Row 1 starts 08:25. The popup (15-min step) opens focused on Min at nearest 08:30.
     f.press(.f2, .{});
     f.press(.down, .{ .alt = true });
     try expect(g.time_editor.isOpen());
-    try expectEqual(@as(?usize, 34), g.time_editor.combo.list.current);
+    try expectEqual(@as(usize, 8), g.time_editor.panel.selectedRow(.hour));
+    try expectEqual(@as(usize, 2), g.time_editor.panel.selectedRow(.minute)); // :30
     f.press(.down, .{});
     f.press(.enter, .{});
     try expect(!g.isEditing());
     try expect(f.table.start[1].eql(tm(8, 45)));
 
-    // Down while closed steps to the next time on the list; bad text stays in the editor.
+    // Up while closed steps forward; impossible ':' after 25 is blocked and incomplete "25" stays in the editor.
     f.press(.f2, .{});
-    f.press(.down, .{});
+    f.press(.a, .{ .ctrl = true });
+    f.press(.up, .{});
     f.press(.enter, .{});
     try expect(f.table.start[1].eql(tm(9, 0)));
     f.press(.f2, .{});
-    f.retype("25:99");
+    f.retype("25:");
+    try expectEqualStrings("25", g.time_editor.text());
     f.press(.enter, .{});
     try expect(g.isEditing());
     f.press(.escape, .{});

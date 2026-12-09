@@ -15,6 +15,8 @@ pub const Weekday = enum(u3) {
 };
 
 pub const month_names = [12][]const u8{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+pub const month_short = [12][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+pub const weekday_names = [7][]const u8{ "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" };
 pub const weekday_short = [7][]const u8{ "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
 
 pub const Date = struct {
@@ -84,6 +86,11 @@ pub const Date = struct {
         return .{ .year = y, .month = m, .day = @min(d.day, daysInMonth(y, m)) };
     }
 
+    /// Same month and day `n` years on, clamping Feb 29 to Feb 28 in non-leap years.
+    pub fn addYears(d: Date, n: i64) Date {
+        return d.addMonths(n * 12);
+    }
+
     pub fn order(a: Date, b: Date) std.math.Order {
         return std.math.order(a.toDays(), b.toDays());
     }
@@ -137,6 +144,13 @@ pub const Time = struct {
 
     pub fn eql(a: Time, b: Time) bool {
         return a.hour == b.hour and a.minute == b.minute;
+    }
+
+    /// `t` within [min, max] (either bound optional).
+    pub fn clamp(t: Time, min: ?Time, max: ?Time) Time {
+        if (min) |lo| if (t.order(lo) == .lt) return lo;
+        if (max) |hi| if (t.order(hi) == .gt) return hi;
+        return t;
     }
 };
 
@@ -403,6 +417,291 @@ pub fn parseTime(text: []const u8) ?Time {
     return Time.init(std.math.cast(u8, hour) orelse return null, std.math.cast(u8, minute) orelse return null);
 }
 
+pub const DateInputOptions = struct {
+    /// Enforce day <= daysInMonth(year, month) when month/year are known. Set false while
+    /// editing the month or year of an existing date (e.g. changing 2026-01-31 to 2026-02-15)
+    /// so the user isn't blocked from changing month before day.
+    check_day_for_month: bool = true,
+};
+
+fn validYearTok(val: u32, digits: usize) bool {
+    if (digits < 1 or digits > 4) return false;
+    if (digits == 4 and val == 0) return false;
+    return true;
+}
+
+fn validMonthTok(val: u32, digits: usize) bool {
+    if (digits < 1 or digits > 2) return false;
+    if (digits == 2 and (val < 1 or val > 12)) return false;
+    return true;
+}
+
+fn validDayTok(val: u32, digits: usize, max_day: u8) bool {
+    if (digits < 1 or digits > 2) return false;
+    if (digits == 2 and (val < 1 or val > max_day)) return false;
+    return true;
+}
+
+fn maxDayFor(year: ?u32, year_digits: usize, month: ?u8, check_month: bool) u8 {
+    if (!check_month) return 31;
+    const m = month orelse return 31;
+    if (m < 1 or m > 12) return 31;
+    if (year) |y| if (year_digits == 4 and y > 0) return Date.daysInMonth(@intCast(y), m);
+    // Year not yet known (or < 4 digits): allow Feb 29.
+    return Date.daysInMonth(2024, m);
+}
+
+/// Returns whether `text` is a valid date or a prefix that could still become a valid date
+/// in `parseDate`. Used for live input filtering in DatePicker.
+pub fn isValidDateInput(text: []const u8, loc: Locale, opts: DateInputOptions) bool {
+    const Tok = union(enum) {
+        num: struct { val: u32, digits: usize },
+        word: []const u8,
+    };
+    var toks: [3]Tok = undefined;
+    var n: usize = 0;
+    var word_idx: ?usize = null;
+    var saw_punct = false;
+    var last_punct = false;
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (std.ascii.isDigit(c)) {
+            if (n == 3) return false;
+            var j = i;
+            var v: u32 = 0;
+            while (j < text.len and std.ascii.isDigit(text[j])) : (j += 1) {
+                if (j - i >= 4) return false;
+                v = v * 10 + (text[j] - '0');
+            }
+            toks[n] = .{ .num = .{ .val = v, .digits = j - i } };
+            n += 1;
+            last_punct = false;
+            i = j;
+        } else if (std.ascii.isAlphabetic(c)) {
+            if (n == 3 or word_idx != null) return false;
+            var j = i;
+            while (j < text.len and std.ascii.isAlphabetic(text[j])) j += 1;
+            word_idx = n;
+            toks[n] = .{ .word = text[i..j] };
+            n += 1;
+            last_punct = false;
+            i = j;
+        } else if (c == ' ') {
+            i += 1;
+        } else if (c == '/' or c == '-' or c == '.' or c == ',' or c == loc.date_separator) {
+            if (n == 0 or last_punct or n == 3) return false;
+            saw_punct = true;
+            last_punct = true;
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    if (n == 0) return !saw_punct;
+
+    if (word_idx) |wi| {
+        const w = toks[wi].word;
+        var matches: usize = 0;
+        var unique_m: u8 = 0;
+        var word_max_day: u8 = 0;
+        for (month_names, 0..) |name, mi| {
+            if (w.len <= name.len and std.ascii.eqlIgnoreCase(name[0..w.len], w)) {
+                matches += 1;
+                unique_m = @intCast(mi + 1);
+                word_max_day = @max(word_max_day, Date.daysInMonth(2024, @intCast(mi + 1)));
+            }
+        }
+        if (matches == 0) return false;
+        const known_m: ?u8 = if (matches == 1) unique_m else null;
+
+        var nums: [2]struct { val: u32, digits: usize } = undefined;
+        var nn: usize = 0;
+        for (toks[0..n], 0..) |tok, ti| if (ti != wi) {
+            nums[nn] = .{ .val = tok.num.val, .digits = tok.num.digits };
+            nn += 1;
+        };
+        if (nn == 0) return true;
+        const lim: u8 = if (opts.check_day_for_month) word_max_day else 31;
+        if (nn == 1) {
+            // Either a day (1–2 digits) or a 3–4 digit year (e.g. "Sep 2026").
+            if (nums[0].digits <= 2) return validDayTok(nums[0].val, nums[0].digits, lim);
+            return validYearTok(nums[0].val, nums[0].digits);
+        }
+        // Two numeric tokens with a month word: one day, one year.
+        const checkPair = struct {
+            fn ok(day_n: @TypeOf(nums[0]), yr_n: @TypeOf(nums[0]), km: ?u8, wmd: u8, check_m: bool) bool {
+                if (!validYearTok(yr_n.val, yr_n.digits)) return false;
+                const md = if (km != null) maxDayFor(yr_n.val, yr_n.digits, km, check_m) else if (check_m) wmd else 31;
+                return validDayTok(day_n.val, day_n.digits, md);
+            }
+        }.ok;
+        return checkPair(nums[0], nums[1], known_m, word_max_day, opts.check_day_for_month) or
+            checkPair(nums[1], nums[0], known_m, word_max_day, opts.check_day_for_month);
+    }
+
+    // All-numeric tokens (n = 1, 2, or 3).
+    const iso_first = toks[0].num.digits >= 3;
+    const validateSlots = struct {
+        fn ok(ts: []const Tok, slots: []const u8, check_m: bool) bool {
+            var y_val: ?u32 = null;
+            var y_dig: usize = 0;
+            var m_val: ?u8 = null;
+            var d_tok: ?@TypeOf(ts[0].num) = null;
+            for (ts, slots) |tok, sl| switch (sl) {
+                'y' => {
+                    if (!validYearTok(tok.num.val, tok.num.digits)) return false;
+                    y_val = tok.num.val;
+                    y_dig = tok.num.digits;
+                },
+                'm' => {
+                    if (!validMonthTok(tok.num.val, tok.num.digits)) return false;
+                    if (tok.num.val >= 1 and tok.num.val <= 12) m_val = @intCast(tok.num.val);
+                },
+                'd' => d_tok = tok.num,
+                else => unreachable,
+            };
+            if (d_tok) |dt| {
+                const md = maxDayFor(y_val, y_dig, m_val, check_m);
+                if (!validDayTok(dt.val, dt.digits, md)) return false;
+            }
+            return true;
+        }
+    }.ok;
+
+    if (iso_first) {
+        const slots: []const u8 = switch (n) {
+            1 => "y",
+            2 => "ym",
+            else => "ymd",
+        };
+        return validateSlots(toks[0..n], slots, opts.check_day_for_month);
+    }
+    return switch (loc.date_order) {
+        .ymd => switch (n) {
+            1 => validYearTok(toks[0].num.val, toks[0].num.digits),
+            // Allow both "26-09" (2-digit year + month) and "12-25" (month + day shorthand).
+            2 => validateSlots(toks[0..2], "ym", opts.check_day_for_month) or
+                validateSlots(toks[0..2], "md", opts.check_day_for_month),
+            else => validateSlots(toks[0..3], "ymd", opts.check_day_for_month),
+        },
+        .dmy => switch (n) {
+            1 => validDayTok(toks[0].num.val, toks[0].num.digits, 31),
+            2 => validateSlots(toks[0..2], "dm", opts.check_day_for_month),
+            else => validateSlots(toks[0..3], "dmy", opts.check_day_for_month),
+        },
+        .mdy => switch (n) {
+            1 => validMonthTok(toks[0].num.val, toks[0].num.digits),
+            2 => validateSlots(toks[0..2], "md", opts.check_day_for_month),
+            else => validateSlots(toks[0..3], "mdy", opts.check_day_for_month),
+        },
+    };
+}
+
+/// Returns whether `text` is a valid time or a prefix that could still become a valid time
+/// in `parseTime`. Used for live input filtering in TimePicker.
+pub fn isValidTimeInput(text: []const u8, loc: Locale) bool {
+    _ = loc;
+    var parts: [3]struct { val: u32, digits: usize } = undefined;
+    var np: usize = 0;
+    var in_num = false;
+    var saw_sep = false;
+    var last_sep = false;
+    var saw_h = false;
+    var suffix_started = false;
+    var suffix_done = false;
+    var suffix_buf: [6]u8 = undefined;
+    var suffix_len: usize = 0;
+
+    for (text) |c| {
+        if (std.ascii.isDigit(c)) {
+            if (suffix_started or saw_h) return false;
+            if (!in_num) {
+                if (np == 3) return false;
+                if (np > 0 and !last_sep) return false; // e.g. "14 30" without separator
+                parts[np] = .{ .val = 0, .digits = 0 };
+                np += 1;
+                in_num = true;
+                last_sep = false;
+            }
+            const p = &parts[np - 1];
+            const max_d: usize = if (np == 1 and !saw_sep) 4 else 2;
+            if (p.digits >= max_d) return false;
+            p.val = p.val * 10 + (c - '0');
+            p.digits += 1;
+        } else if (c == ':' or c == '.') {
+            if (suffix_started) {
+                if (c != '.' or suffix_done or suffix_len >= suffix_buf.len) return false;
+                suffix_buf[suffix_len] = '.';
+                suffix_len += 1;
+            } else {
+                if (np == 0 or last_sep or saw_h or np >= 3) return false;
+                if (np == 1 and parts[0].digits > 2) return false;
+                in_num = false;
+                saw_sep = true;
+                last_sep = true;
+            }
+        } else if (c == ' ') {
+            in_num = false;
+            if (suffix_started) suffix_done = true;
+        } else if (std.ascii.isAlphabetic(c)) {
+            const l = std.ascii.toLower(c);
+            if (np == 0 or last_sep) return false;
+            if (l == 'h' and !suffix_started and !saw_sep and np == 1 and parts[0].digits <= 2 and parts[0].val <= 23) {
+                if (saw_h) return false;
+                saw_h = true;
+                in_num = false;
+            } else if (l == 'a' or l == 'p' or l == 'm') {
+                if (saw_h or suffix_done or suffix_len >= suffix_buf.len) return false;
+                suffix_started = true;
+                in_num = false;
+                suffix_buf[suffix_len] = l;
+                suffix_len += 1;
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    if (suffix_started) {
+        const s = suffix_buf[0..suffix_len];
+        const valid_suffix = std.mem.eql(u8, s, "a") or std.mem.eql(u8, s, "am") or
+            std.mem.eql(u8, s, "a.") or std.mem.eql(u8, s, "a.m") or std.mem.eql(u8, s, "a.m.") or
+            std.mem.eql(u8, s, "p") or std.mem.eql(u8, s, "pm") or
+            std.mem.eql(u8, s, "p.") or std.mem.eql(u8, s, "p.m") or std.mem.eql(u8, s, "p.m.");
+        if (!valid_suffix) return false;
+    }
+
+    if (np == 0) return true;
+    if (!saw_sep) {
+        const v = parts[0].val;
+        const d = parts[0].digits;
+        const ok = switch (d) {
+            1 => true,
+            2 => v <= 23 or (v % 10) <= 5,
+            3 => (v % 100 <= 59) or (v / 10 <= 23 and (v % 10) <= 5),
+            4 => (v / 100 <= 23) and (v % 100 <= 59),
+            else => false,
+        };
+        if (!ok) return false;
+        if (suffix_started) {
+            const hour = if (d >= 3) v / 100 else v;
+            if (hour < 1 or hour > 12) return false;
+            if (d >= 3 and (v % 100) > 59) return false;
+        }
+        return true;
+    }
+
+    // Separated parts: hour [: min [: sec]].
+    if (parts[0].digits > 2 or parts[0].val > 23) return false;
+    if (suffix_started and (parts[0].val < 1 or parts[0].val > 12)) return false;
+    if (np >= 2 and parts[1].digits == 2 and parts[1].val > 59) return false;
+    if (np == 3 and parts[2].digits == 2 and parts[2].val > 59) return false;
+    return true;
+}
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
@@ -427,8 +726,16 @@ test "adding months clamps the day" {
     try testing.expectEqual(Date{ .year = 2025, .month = 12, .day = 31 }, jan31.addMonths(-1));
     const leap: Date = .{ .year = 2028, .month = 2, .day = 29 };
     try testing.expectEqual(Date{ .year = 2029, .month = 2, .day = 28 }, leap.addMonths(12));
+    try testing.expectEqual(Date{ .year = 2029, .month = 2, .day = 28 }, leap.addYears(1));
+    try testing.expectEqual(Date{ .year = 2024, .month = 2, .day = 29 }, leap.addYears(-4));
     try testing.expectEqual(Date{ .year = 2024, .month = 2, .day = 29 }, leap.addMonths(-48));
     try testing.expectEqual(Date{ .year = 2026, .month = 3, .day = 1 }, (Date{ .year = 2026, .month = 2, .day = 28 }).addDays(1));
+    try testing.expectEqualStrings("Sep", month_short[8]);
+    const t9: Time = .{ .hour = 9, .minute = 0 };
+    const t17: Time = .{ .hour = 17, .minute = 0 };
+    try testing.expectEqual(t9, (Time{ .hour = 8, .minute = 30 }).clamp(t9, t17));
+    try testing.expectEqual(t17, (Time{ .hour = 18, .minute = 0 }).clamp(t9, t17));
+    try testing.expectEqual(Time{ .hour = 12, .minute = 15 }, (Time{ .hour = 12, .minute = 15 }).clamp(t9, t17));
 }
 
 test "locale from Windows patterns, formatting" {
@@ -507,4 +814,38 @@ test "parse times leniently" {
     try testing.expectEqual(@as(?Time, null), parseTime("9:75"));
     try testing.expectEqual(@as(?Time, null), parseTime("noon"));
     try testing.expectEqual(@as(?Time, null), parseTime(""));
+}
+
+test "live date and time input validation" {
+    const dmy: Locale = .{ .date_order = .dmy, .date_separator = '/' };
+    const mdy = Locale.en_us;
+    const iso = Locale.iso;
+
+    // Valid date prefixes and full dates.
+    for ([_][]const u8{ "", "2", "2026", "2026-", "2026-0", "2026-09", "2026-09-", "2026-09-05", "2024-02-29", "12-25", "5 s", "5 sep", "September 5, 2026" }) |s| {
+        try testing.expect(isValidDateInput(s, iso, .{}));
+    }
+    // Invalid date inputs blocked.
+    for ([_][]const u8{ "x", "non", "20261", "2026--", "2026-13", "2026-00", "2026-09-00", "2026-09-31", "2026-02-29", "2026-09-05-", "2026-09-05!", "31 Feb", "31 Febt", "/" }) |s| {
+        try testing.expect(!isValidDateInput(s, iso, .{}));
+    }
+    // Editing month on Jan 31 -> Feb 31 allowed when check_day_for_month is false, blocked when true.
+    try testing.expect(isValidDateInput("2026-02-31", iso, .{ .check_day_for_month = false }));
+    try testing.expect(!isValidDateInput("2026-02-31", iso, .{ .check_day_for_month = true }));
+
+    // Locale-specific day/month slot checks and ISO override.
+    try testing.expect(isValidDateInput("2026-02-03", dmy, .{}));
+    try testing.expect(!isValidDateInput("35", dmy, .{}));
+    try testing.expect(isValidDateInput("12/25/2026", mdy, .{}));
+    try testing.expect(!isValidDateInput("13", mdy, .{}));
+    try testing.expect(isValidDateInput("2026-09-05", mdy, .{}));
+
+    // Valid time prefixes and full times.
+    for ([_][]const u8{ "", "9", "93", "930", "0915", "14", "14:", "14:3", "14:30", "2:15 p", "2:15 pm", "12:15 p.m.", "2.30p", "7h", "08:05:59" }) |s| {
+        try testing.expect(isValidTimeInput(s, iso));
+    }
+    // Invalid time inputs blocked.
+    for ([_][]const u8{ "l", "lunch", "am", ":", "14::", "24:", "25:", "26", "96", "14:60", "14:75", "14305", "2400", "1460", "13p", "13pm", "14:30 p", "14:30!", "0p" }) |s| {
+        try testing.expect(!isValidTimeInput(s, iso));
+    }
 }
