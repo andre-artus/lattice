@@ -21,6 +21,8 @@ pub const Backend = enum { auto, win32, headless };
 const examples = [_][]const u8{ "hello", "counter", "widgets", "inputs", "gallery", "grid_million", "tiles" };
 /// Examples that need lattice_svg (built only with `-Dsvg`, the default in this repository).
 const svg_examples = [_][]const u8{"svg_gallery"};
+/// Examples that use SQLite (built only with `-Dsqlite`, the default in this repository).
+const sqlite_examples = [_][]const u8{ "ledger_inspector", "ledger_tree" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{
@@ -45,6 +47,27 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "qwire_win", .module = q.module("win") },
             },
         });
+    } else null;
+
+    const sqlite_opt = b.option(bool, "sqlite", "Build the SQLite ledger examples and store tests") orelse b.isRoot();
+    const ledger_mod: ?*std.Build.Module = if (sqlite_opt) blk: {
+        const sqlite_dep = b.lazyDependency("sqlite", .{}) orelse break :blk null;
+        const mod = b.createModule(.{
+            .root_source_file = b.path("examples/ledger/root.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "lattice", .module = lattice }},
+        });
+        mod.addIncludePath(sqlite_dep.path("sqlite-amalgamation-3550000"));
+        mod.addCSourceFile(.{
+            .file = sqlite_dep.path("sqlite-amalgamation-3550000/sqlite3.c"),
+            .flags = &.{
+                "-DSQLITE_THREADSAFE=1",
+                "-DSQLITE_OMIT_DEPRECATED",
+            },
+        });
+        break :blk mod;
     } else null;
 
     // ------------------------------------------------------------ examples
@@ -79,6 +102,27 @@ pub fn build(b: *std.Build) void {
         });
         const exe = b.addExecutable(.{ .name = name, .root_module = mod, .win32_manifest = b.path("res/app.manifest") });
         exe.subsystem = .windows;
+        const install = b.addInstallArtifact(exe, .{});
+        b.getInstallStep().dependOn(&install.step);
+        const run = b.addRunArtifact(exe);
+        run.step.dependOn(&install.step);
+        run.addPassthruArgs();
+        b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
+    };
+
+    if (ledger_mod) |ledger| inline for (sqlite_examples) |name| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path("examples/" ++ name ++ ".zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{ .{ .name = "lattice", .module = lattice }, .{ .name = "ledger", .module = ledger } },
+        });
+        const exe = b.addExecutable(.{
+            .name = name,
+            .root_module = mod,
+            .win32_manifest = if (target.result.os.tag == .windows) b.path("res/app.manifest") else null,
+        });
+        if (target.result.os.tag == .windows) exe.subsystem = .windows;
         const install = b.addInstallArtifact(exe, .{});
         b.getInstallStep().dependOn(&install.step);
         const run = b.addRunArtifact(exe);
@@ -130,6 +174,7 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = win })).step);
     }
     if (lattice_svg) |svg| test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = svg, .name = "test-svg" })).step);
+    if (ledger_mod) |ledger| test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ledger, .name = "test-sqlite" })).step);
 }
 
 fn resolve(opt: Backend, os: std.Target.Os.Tag) Backend {

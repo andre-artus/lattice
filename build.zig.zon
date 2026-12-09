@@ -7,6 +7,13 @@
         // Only for the optional lattice_svg module (`-Dsvg`); apps that don't use it never
         // fetch or build qwire.
         .qwire = .{ .path = "../qwire", .lazy = true },
+        // Only for the optional SQLite ledger examples (`-Dsqlite`); apps that depend on
+        // lattice never fetch or build SQLite or link libc.
+        .sqlite = .{
+            .url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+            .hash = "N-V-__8AAPRWtQDJfbT6hjyj017lAo4Zfca_86N6wEKwE1RT",
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "res", "README.md" },
 }

@@ -1,2 +1,6 @@
 .zig-cache/
 zig-out/
+zig-pkg/
+ledger.db
+ledger.db-wal
+ledger.db-shm
