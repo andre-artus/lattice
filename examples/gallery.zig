@@ -303,13 +303,13 @@ fn buildBasics(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
         (try lt.ToggleSwitch.create(gpa, .{ .text = "Airplane mode", .enabled = false })).widget(),
     } })).widget() });
 
-    app.volume = try lt.Label.create(gpa, .{ .text = "40%", .variant = .muted });
+    app.volume = try lt.Label.create(gpa, .{ .text = "40%", .variant = .muted, .align_x = .trailing });
     app.progress = try lt.ProgressBar.create(gpa, .{ .value = 0.4 });
     app.busy = try lt.ProgressBar.create(gpa, .{ .indeterminate = true });
     const volume = try lt.Slider.create(gpa, .{ .min = 0, .max = 100, .value = 40, .step = 1, .on_change = .of(App, app, App.onVolume) });
     try volume.base.setTooltip("Drag, click the track, or use the arrow keys");
     const levels = try lt.GroupBox.create(gpa, .{ .text = "Levels", .content = (try lt.Stack.create(gpa, .{ .spacing = 8, .children = &.{
-        (try lt.Grid.create(gpa, .{ .columns = &.{ .fill, .auto }, .column_spacing = 12, .children = &.{
+        (try lt.Grid.create(gpa, .{ .columns = &.{ .fill, .{ .fixed = 40 } }, .column_spacing = 12, .children = &.{
             volume.widget(),
             blk: {
                 app.volume.base.layout.col = 1;
