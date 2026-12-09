@@ -18,8 +18,8 @@ pub const ToggleSwitch = struct {
     on_change: core.Callback(*ToggleSwitch),
     press: Press = .{},
     cache: core.TextCache = .{},
-    state_cache: core.TextCache = .{},
-    state_cache_on: bool = false,
+    on_cache: core.TextCache = .{},
+    off_cache: core.TextCache = .{},
 
     const track_w: f32 = 40;
     const track_h: f32 = 20;
@@ -104,17 +104,17 @@ pub const ToggleSwitch = struct {
     }
 
     fn stateLayout(self: *ToggleSwitch, ui: *Ui) ?*gfx.TextLayout {
-        if (self.state_cache_on != self.on) self.state_cache.drop();
-        self.state_cache_on = self.on;
         const s = self.stateText();
         if (s.len == 0) return null;
-        return self.state_cache.get(ui, s, ui.theme.body, .{});
+        const c = if (self.on) &self.on_cache else &self.off_cache;
+        return c.get(ui, s, ui.theme.body, .{});
     }
 
     fn destroy(w: *Widget) void {
         const self = w.as(ToggleSwitch);
         self.cache.drop();
-        self.state_cache.drop();
+        self.on_cache.drop();
+        self.off_cache.drop();
         self.caption.deinit(w.gpa);
         w.gpa.free(self.on_text);
         w.gpa.free(self.off_text);
@@ -132,11 +132,11 @@ pub const ToggleSwitch = struct {
         const t = ui.theme;
         var row_w = track_w;
         // Room for the longer of the two state texts, so the width doesn't jump.
-        for ([_][]const u8{ self.on_text, self.off_text }) |s| {
-            if (s.len == 0) continue;
-            var l = gfx.TextLayout.init(ui.textSystem(), s, t.body, .{}) catch continue;
-            defer l.deinit();
-            row_w = @max(row_w, track_w + gap + l.size().w);
+        if (self.on_text.len > 0) {
+            if (self.on_cache.get(ui, self.on_text, t.body, .{})) |l| row_w = @max(row_w, track_w + gap + l.size().w);
+        }
+        if (self.off_text.len > 0) {
+            if (self.off_cache.get(ui, self.off_text, t.body, .{})) |l| row_w = @max(row_w, track_w + gap + l.size().w);
         }
         var header_w: f32 = 0;
         if (self.caption.text.len > 0) {

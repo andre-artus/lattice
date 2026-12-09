@@ -359,6 +359,11 @@ pub const DatePicker = struct {
     /// Suppress the WM_CHAR(' ') that follows picking a date with Space.
     swallow_space: bool = false,
     buf: [40]u8 = undefined,
+    /// Cached sample date width for `sample_style` and `sample_buf[0..sample_len]`.
+    sample_w: ?f32 = null,
+    sample_style: gfx.TextStyle = .{},
+    sample_buf: [40]u8 = undefined,
+    sample_len: usize = 0,
 
     const button_w: f32 = 32;
 
@@ -582,12 +587,21 @@ pub const DatePicker = struct {
         for (w.children.items) |c| _ = c.measure(ui, available);
         var sample: [40]u8 = undefined;
         const s = datetime.formatDate(.{ .year = 2088, .month = 12, .day = 28 }, self.loc(), &sample);
-        var wide: f32 = 90;
-        if (gfx.TextLayout.init(ui.textSystem(), s, ui.theme.body, .{})) |l| {
-            var layout = l;
-            defer layout.deinit();
-            wide = layout.size().w;
-        } else |_| {}
+        const wide = if (self.sample_w != null and self.sample_style.eql(ui.theme.body) and std.mem.eql(u8, self.sample_buf[0..self.sample_len], s))
+            self.sample_w.?
+        else blk: {
+            var w_: f32 = 90;
+            if (gfx.TextLayout.init(ui.textSystem(), s, ui.theme.body, .{})) |l| {
+                var layout = l;
+                defer layout.deinit();
+                w_ = layout.size().w;
+                @memcpy(self.sample_buf[0..s.len], s);
+                self.sample_len = s.len;
+                self.sample_style = ui.theme.body;
+                self.sample_w = w_;
+            } else |_| {}
+            break :blk w_;
+        };
         return .{ .w = @max(150, wide + 2 * ui.theme.control_padding_x + button_w + 8), .h = ui.theme.control_height };
     }
 

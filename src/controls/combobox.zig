@@ -37,6 +37,9 @@ pub const ComboBox = struct {
     chevron: ?*Chevron = null,
     cache: core.TextCache = .{},
     hint_cache: core.TextCache = .{},
+    /// Cached widest item/placeholder width for `measured_style` (null: recompute on measure).
+    measured_widest: ?f32 = null,
+    measured_style: gfx.TextStyle = .{},
     /// Ignore the text box's on_change while we set its text.
     setting_text: bool = false,
 
@@ -181,6 +184,7 @@ pub const ComboBox = struct {
         self.items.clear(self.base.gpa);
         try self.items.appendAll(self.base.gpa, items);
         if (self.popup.content() != null) self.list.itemsChanged();
+        self.measured_widest = null;
         self.setSelected(null);
         self.base.invalidateLayout();
     }
@@ -362,17 +366,24 @@ pub const ComboBox = struct {
     fn measure(w: *Widget, ui: *Ui, available: gfx.Size) gfx.Size {
         const self = w.as(ComboBox);
         for (w.children.items) |c| _ = c.measure(ui, available);
-        var widest: f32 = 0;
-        for (self.items.items.items[0..@min(self.items.len(), 200)]) |s| {
-            var l = gfx.TextLayout.init(ui.textSystem(), s, ui.theme.body, .{}) catch continue;
-            defer l.deinit();
-            widest = @max(widest, l.size().w);
-        }
-        if (self.placeholder.len > 0) {
-            var l = gfx.TextLayout.init(ui.textSystem(), self.placeholder, ui.theme.body, .{}) catch return .{ .w = 120, .h = ui.theme.control_height };
-            defer l.deinit();
-            widest = @max(widest, l.size().w);
-        }
+        const widest = if (self.measured_widest != null and self.measured_style.eql(ui.theme.body))
+            self.measured_widest.?
+        else blk: {
+            var max_w: f32 = 0;
+            for (self.items.items.items[0..@min(self.items.len(), 200)]) |s| {
+                var l = gfx.TextLayout.init(ui.textSystem(), s, ui.theme.body, .{}) catch continue;
+                defer l.deinit();
+                max_w = @max(max_w, l.size().w);
+            }
+            if (self.placeholder.len > 0) {
+                var l = gfx.TextLayout.init(ui.textSystem(), self.placeholder, ui.theme.body, .{}) catch return .{ .w = 120, .h = ui.theme.control_height };
+                defer l.deinit();
+                max_w = @max(max_w, l.size().w);
+            }
+            self.measured_widest = max_w;
+            self.measured_style = ui.theme.body;
+            break :blk max_w;
+        };
         return .{ .w = @max(120, widest + ui.theme.control_padding_x + chevron_w + 4), .h = ui.theme.control_height };
     }
 

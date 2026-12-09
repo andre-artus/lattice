@@ -568,3 +568,37 @@ test "list box and combo box: scroll_mode .center keeps selection centered" {
     try expectEqual(@as(?usize, 15), combo.list.current);
     try expectEqual(@as(f32, 368), combo.list.offset);
 }
+
+test "cached measure widths invalidate on item, locale, and font changes" {
+    var f: Fixture = .{};
+    try f.init(600, 400);
+    defer f.deinit();
+
+    // ComboBox: setItems and theme.body changes recompute width.
+    const cb = try ComboBox.create(gpa, .{ .items = &.{"A"} });
+    f.ui.setRoot(cb.widget());
+    const w0 = cb.widget().measure(f.ui, .{ .w = 600, .h = 400 }).w;
+    try cb.setItems(&.{"A much wider combo box item label"});
+    const w1 = cb.widget().measure(f.ui, .{ .w = 600, .h = 400 }).w;
+    try expect(w1 > w0);
+    f.ui.theme.body.size *= 2;
+    const w2 = cb.widget().measure(f.ui, .{ .w = 600, .h = 400 }).w;
+    try expect(w2 > w1);
+    f.ui.theme.body.size /= 2;
+
+    // ListBox: setItems and Source mutations with itemsChanged recompute width.
+    const lb = try ListBox.create(gpa, .{ .items = &.{"x"} });
+    f.ui.setRoot(lb.widget());
+    const lw0 = lb.widget().measure(f.ui, .{ .w = 600, .h = 400 }).w;
+    try lb.setItems(&.{"A much wider list box item label"});
+    const lw1 = lb.widget().measure(f.ui, .{ .w = 600, .h = 400 }).w;
+    try expect(lw1 > lw0);
+
+    // DatePicker: theme.body size change recomputes sample width.
+    const dp = try controls.DatePicker.create(gpa, .{});
+    f.ui.setRoot(dp.widget());
+    const dw0 = dp.widget().measure(f.ui, .{ .w = 600, .h = 400 }).w;
+    f.ui.theme.body.size *= 3;
+    const dw1 = dp.widget().measure(f.ui, .{ .w = 600, .h = 400 }).w;
+    try expect(dw1 > dw0);
+}

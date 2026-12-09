@@ -110,6 +110,10 @@ pub const ListBox = struct {
     search: [32]u8 = undefined,
     search_len: usize = 0,
     search_timer: usize = 0,
+    /// Cached widest item width for `measured_style` and `measured_count` (null: recompute).
+    measured_widest: ?f32 = null,
+    measured_style: gfx.TextStyle = .{},
+    measured_count: usize = 0,
 
     const RevealPending = struct { row: usize, dir: RevealDir };
 
@@ -218,6 +222,7 @@ pub const ListBox = struct {
             self.anchor = self.current;
         };
         self.hot = null;
+        self.measured_widest = null;
         self.base.invalidateLayout();
     }
 
@@ -404,12 +409,20 @@ pub const ListBox = struct {
         const self = w.as(ListBox);
         _ = self.vbar.base.measure(ui, available);
         const n = self.count();
-        var widest: f32 = 0;
-        for (0..@min(n, 200)) |i| {
-            var l = gfx.TextLayout.init(ui.textSystem(), self.itemText(i), ui.theme.body, .{}) catch continue;
-            defer l.deinit();
-            widest = @max(widest, l.size().w);
-        }
+        const widest = if (self.measured_widest != null and self.measured_count == n and self.measured_style.eql(ui.theme.body))
+            self.measured_widest.?
+        else blk: {
+            var max_w: f32 = 0;
+            for (0..@min(n, 200)) |i| {
+                var l = gfx.TextLayout.init(ui.textSystem(), self.itemText(i), ui.theme.body, .{}) catch continue;
+                defer l.deinit();
+                max_w = @max(max_w, l.size().w);
+            }
+            self.measured_widest = max_w;
+            self.measured_count = n;
+            self.measured_style = ui.theme.body;
+            break :blk max_w;
+        };
         const rows: f32 = @floatFromInt(@max(1, @min(n, self.visible_rows)));
         return .{ .w = widest + self.textX(ui) + 12 + ui.theme.scrollbar_size, .h = rows * self.rowHeight() + 2 * pad_y };
     }
