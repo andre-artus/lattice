@@ -373,7 +373,7 @@ fn propertyValue(p: *Provider, info: a11y.Info, id: i32) VARIANT {
         b.prop.has_keyboard_focus => .boolean(info.focused),
         b.prop.is_keyboard_focusable => .boolean(info.focusable),
         b.prop.is_enabled => .boolean(!info.disabled),
-        b.prop.is_offscreen => .boolean(info.offscreen),
+        b.prop.is_offscreen => .boolean(if (p.host.live()) |l| l.tree.bounds(p.node) == null else true),
         b.prop.is_password => .boolean(info.password),
         b.prop.is_control_element => .boolean(!isLayoutOnly(info)),
         b.prop.is_content_element => .boolean(!isLayoutOnly(info) and info.role != .scroll_bar and info.role != .separator),

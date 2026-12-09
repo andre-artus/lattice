@@ -216,10 +216,13 @@ const Divider = struct {
                     w.invalidate();
                     return;
                 }
-                // The divider's own position (in the splitter) plus the pointer's offset.
-                const delta = self.along(m.pos) - self.grab;
-                if (delta != 0) {
-                    sp.setFirstSize(sp.firstSize() + delta);
+                // Compute the target first-pane size in splitter coordinates so multiple
+                // pointer_move events before the next layout pass don't accumulate deltas.
+                const want = self.along(w.bounds.origin()) + self.along(m.pos) - self.along(sp.base.contentRect().origin()) - self.grab;
+                const hi = @max(0, sp.span - sp.min_second);
+                const next = std.math.clamp(want, @min(sp.min_first, hi), hi);
+                if (next != sp.firstSize()) {
+                    sp.setFirstSize(next);
                     sp.on_change.call(sp);
                 }
                 ctx.handle();

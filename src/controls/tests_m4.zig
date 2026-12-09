@@ -270,7 +270,10 @@ test "splitter: dragging the divider resizes the panes" {
     f.move(203, 100);
     try expectEqual(platform.Cursor.resize_ew, w.cursor);
     w.inject(.{ .pointer_down = .{ .pos = .{ .x = 203, .y = 100 }, .button = .left, .mods = .{} } });
+    // Two moves without an intermediate layout must not double-add the delta.
+    w.inject(.{ .pointer_move = .{ .pos = .{ .x = 233, .y = 100 }, .mods = .{}, .buttons = .{ .left = true } } });
     w.inject(.{ .pointer_move = .{ .pos = .{ .x = 263, .y = 100 }, .mods = .{}, .buttons = .{ .left = true } } });
+    try expect(f.ui.needs_layout);
     w.inject(.{ .pointer_up = .{ .pos = .{ .x = 263, .y = 100 }, .button = .left, .mods = .{} } });
     f.layout();
     try expectEqual(@as(f32, 260), left.base.bounds.w);

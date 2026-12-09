@@ -300,6 +300,17 @@ pub const Ui = struct {
         return hitTestIn(root, p);
     }
 
+    /// Whether window point `p` is inside `w` (and every clipping ancestor), using current bounds.
+    fn widgetContains(w: *const Widget, p: Point) bool {
+        if (!w.flags.visible or !w.absoluteBounds().contains(p)) return false;
+        var cur = w.parent;
+        while (cur) |c| : (cur = c.parent) {
+            if (!c.flags.visible) return false;
+            if (c.flags.clip and !c.absoluteBounds().contains(p)) return false;
+        }
+        return true;
+    }
+
     fn hitTestIn(w: *Widget, p: Point) ?*Widget {
         if (!w.flags.visible or !w.bounds.contains(p)) return null;
         const local = p.sub(w.bounds.origin());
@@ -846,12 +857,19 @@ pub const Ui = struct {
                 self.on_closed.call(self);
             },
             .pointer_move => |m| {
+                if (self.captured) |cap| {
+                    // Skip full-tree hitTest (and its layoutIfNeeded) while captured so drags
+                    // defer layout to paint. Still keep `hovered` accurate on the captured widget.
+                    self.setHover(if (widgetContains(cap, m.pos)) cap else null);
+                    if (self.captured) |t| _ = self.route(t, .{ .pointer_move = m });
+                    return;
+                }
                 var hit = interactive(self.hitTest(m.pos));
                 const version = self.tree_version;
                 self.setHover(hit);
                 if (version != self.tree_version) hit = interactive(self.hitTest(m.pos));
-                if (self.captured == null and !m.buttons.any()) self.trackTip(self.hitTest(m.pos), m.pos);
-                if (self.captured orelse hit) |t| _ = self.route(t, .{ .pointer_move = m });
+                if (!m.buttons.any()) self.trackTip(self.hitTest(m.pos), m.pos);
+                if (hit) |t| _ = self.route(t, .{ .pointer_move = m });
             },
             .pointer_leave => {
                 self.hideTip();

@@ -136,13 +136,13 @@ fn describe(ctx: *anyopaque, n: Node) ?a11y.Info {
     const w = widgetOf(ui, n) orelse return null;
     if (n.item == 0) {
         var info = w.describe();
-        info.offscreen = bounds(ctx, n) == null;
+        info.offscreen = boundsCurrent(ui, n) == null;
         return info;
     }
     const it = w.vtable.items orelse return null;
     if (!it.exists(w, n.item)) return null;
     // Bounds first: describe's strings may live in a buffer another call would reuse.
-    const off = bounds(ctx, n) == null;
+    const off = boundsCurrent(ui, n) == null;
     var info = it.describe(w, n.item);
     info.disabled = info.disabled or !w.isEnabled();
     info.focusable = info.focusable or w.flags.focusable;
@@ -163,9 +163,7 @@ fn clipped(w: *Widget, r: Rect) ?Rect {
     return if (out.w <= 0 or out.h <= 0) null else out;
 }
 
-fn bounds(ctx: *anyopaque, n: Node) ?Rect {
-    const ui = uiOf(ctx);
-    ui.layoutIfNeeded();
+fn boundsCurrent(ui: *Ui, n: Node) ?Rect {
     const w = widgetOf(ui, n) orelse return null;
     const abs = w.absoluteBounds();
     if (n.item == 0) return clipped(w, abs);
@@ -174,6 +172,12 @@ fn bounds(ctx: *anyopaque, n: Node) ?Rect {
     const r = it.rect(w, n.item) orelse return null;
     const o = abs.origin();
     return clipped(w, r.offset(o.x, o.y).intersect(abs));
+}
+
+fn bounds(ctx: *anyopaque, n: Node) ?Rect {
+    const ui = uiOf(ctx);
+    ui.layoutIfNeeded();
+    return boundsCurrent(ui, n);
 }
 
 fn hit(ctx: *anyopaque, p: Point) ?Node {

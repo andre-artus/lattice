@@ -194,6 +194,48 @@ test "pointer: click inside fires, release outside doesn't" {
     try expect(f.ui.captured == null);
 }
 
+test "pointer: captured moves defer layout until paint" {
+    var f: Fixture = .{};
+    try f.init(300, 100);
+    defer f.deinit();
+    const State = struct {
+        lbl: *Label,
+        buf: [16]u8 = undefined,
+        fn onChange(self: *@This(), s: *controls.Slider) void {
+            const t = std.fmt.bufPrint(&self.buf, "{d:.0}%", .{s.value}) catch return;
+            self.lbl.setText(t) catch {};
+        }
+    };
+    const lbl = try Label.create(gpa, .{ .text = "0%" });
+    var st: State = .{ .lbl = lbl };
+    const sl = try controls.Slider.create(gpa, .{
+        .min = 0,
+        .max = 100,
+        .value = 0,
+        .step = 1,
+        .on_change = .of(State, &st, State.onChange),
+        .layout = .{ .width = 220 },
+    });
+    const row = try Stack.create(gpa, .{ .axis = .horizontal, .children = &.{ sl.widget(), lbl.widget() } });
+    f.ui.setRoot(row.widget());
+    f.ui.layoutIfNeeded();
+
+    const b = sl.base.absoluteBounds();
+    const y = b.y + b.h / 2;
+    f.down(b.x + 10, y);
+    try expect(f.ui.captured == sl.widget());
+    // Moving across the slider dirties layout via lbl.setText, but captured pointer_move
+    // must NOT run layoutIfNeeded synchronously (needs_layout stays true until paint).
+    for (1..10) |i| {
+        const x = b.x + 10 + @as(f32, @floatFromInt(i)) * 20;
+        f.window().inject(.{ .pointer_move = .{ .pos = .{ .x = x, .y = y }, .mods = .{}, .buttons = .{ .left = true } } });
+        try expect(f.ui.needs_layout);
+    }
+    try f.window().paint();
+    try expect(!f.ui.needs_layout);
+    f.up(b.x + 190, y);
+}
+
 test "hover enters and leaves along the chain" {
     var f: Fixture = .{};
     try f.init(300, 200);
