@@ -130,16 +130,21 @@ pub const Grid = struct {
         const self = w.as(Grid);
         const inf = std.math.inf(f32);
 
-        // Columns: measure each child with its column's fixed width (or unbounded).
+        // Columns: only measure children whose column width depends on content
+        // (.auto always; .star only when available width is unbounded).
         @memset(self.col_content, 0);
+        const finite_w = std.math.isFinite(available.w);
         for (w.children.items) |c| {
             const cell = self.cellOf(c);
-            const avail_w: f32 = if (cell.col_end - cell.col == 1) switch (self.columns[cell.col]) {
-                .fixed => |v| v,
-                else => inf,
-            } else inf;
-            const d = c.measure(ui, .{ .w = avail_w, .h = inf });
-            if (cell.col_end - cell.col == 1) self.col_content[cell.col] = @max(self.col_content[cell.col], d.w);
+            if (cell.col_end - cell.col != 1) continue;
+            const needs = switch (self.columns[cell.col]) {
+                .auto => true,
+                .star => !finite_w,
+                .fixed => false,
+            };
+            if (!needs) continue;
+            const d = c.measure(ui, .{ .w = inf, .h = inf });
+            self.col_content[cell.col] = @max(self.col_content[cell.col], d.w);
         }
         resolve(self.columns, self.col_content, available.w, self.column_spacing, self.col_sizes);
 

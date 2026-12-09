@@ -3,6 +3,7 @@
 //! (14 DIPs) is 7 DIPs per character and 17.5 DIPs tall.
 
 const std = @import("std");
+const gfx = @import("../gfx/root.zig");
 const platform = @import("../platform/root.zig");
 const core = @import("../core/root.zig");
 const controls = @import("root.zig");
@@ -112,6 +113,62 @@ test "grid layout: fixed, auto and star tracks" {
     fill.base.invalidateLayout();
     f.ui.layoutIfNeeded();
     try expectEqual(gfxRect(148, 17.5, 252, 282.5), fill.base.bounds);
+}
+
+test "grid skips column pass for fixed/star tracks under finite width" {
+    const Probe = struct {
+        base: core.Widget,
+        measures: usize = 0,
+        want: gfx.Size,
+        const vt: core.VTable = .{ .destroy = destroy, .measure = measure };
+        fn create(want: gfx.Size, layout: core.Layout) !*@This() {
+            const s = try gpa.create(@This());
+            s.* = .{ .base = .init(&vt, gpa, layout), .want = want };
+            return s;
+        }
+        fn destroy(w: *core.Widget) void {
+            gpa.destroy(w.as(@This()));
+        }
+        fn measure(w: *core.Widget, _: *core.Ui, _: gfx.Size) gfx.Size {
+            const s = w.as(@This());
+            s.measures += 1;
+            return s.want;
+        }
+    };
+
+    var f: Fixture = .{};
+    try f.init(400, 300);
+    defer f.deinit();
+
+    const fixed_p = try Probe.create(.{ .w = 40, .h = 20 }, .{ .col = 0 });
+    const auto_p = try Probe.create(.{ .w = 60, .h = 20 }, .{ .col = 1 });
+    const star_p = try Probe.create(.{ .w = 80, .h = 20 }, .{ .col = 2 });
+    const grid = try Grid.create(gpa, .{
+        .columns = &.{ .{ .fixed = 100 }, .auto, .fill },
+        .rows = &.{.auto},
+        .children = &.{ &fixed_p.base, &auto_p.base, &star_p.base },
+    });
+    f.ui.setRoot(grid.widget());
+    f.ui.layoutIfNeeded();
+
+    // Finite width: only the .auto child is measured in pass 1; fixed and star run once.
+    try expectEqual(@as(usize, 1), fixed_p.measures);
+    try expectEqual(@as(usize, 2), auto_p.measures);
+    try expectEqual(@as(usize, 1), star_p.measures);
+    try expectEqual(gfxRect(0, 0, 100, 20), fixed_p.base.bounds);
+    try expectEqual(gfxRect(100, 0, 60, 20), auto_p.base.bounds);
+    try expectEqual(gfxRect(160, 0, 240, 20), star_p.base.bounds);
+
+    // Unbounded width: .star is measured in pass 1 too so proportional sizing works.
+    fixed_p.measures = 0;
+    auto_p.measures = 0;
+    star_p.measures = 0;
+    const inf = std.math.inf(f32);
+    const sz = grid.widget().measure(f.ui, .{ .w = inf, .h = inf });
+    try expectEqual(@as(f32, 240), sz.w); // 100 fixed + 60 auto + 80 star content
+    try expectEqual(@as(usize, 1), fixed_p.measures);
+    try expectEqual(@as(usize, 2), auto_p.measures);
+    try expectEqual(@as(usize, 2), star_p.measures);
 }
 
 test "pointer: click inside fires, release outside doesn't" {
