@@ -2167,14 +2167,14 @@ pub const DataGrid = struct {
 
         fn decode(x: u64) Item {
             return .{
-                .kind = @enumFromInt(@as(u2, @intCast(x >> 62))),
+                .kind = @fromBackingInt(@intCast(@as(u2, @intCast(x >> 62)))),
                 .row = @intCast((x >> col_bits) & ((@as(u64, 1) << row_bits) - 1)),
                 .col = @intCast(x & ((@as(u64, 1) << col_bits) - 1)),
             };
         }
 
         fn encode(it: Item) u64 {
-            return (@as(u64, @intFromEnum(it.kind)) << 62) | (@as(u64, @intCast(it.row)) << col_bits) | @as(u64, @intCast(it.col));
+            return (@as(u64, @backingInt(it.kind)) << 62) | (@as(u64, @intCast(it.row)) << col_bits) | @as(u64, @intCast(it.col));
         }
 
         const header: u64 = encode(.{ .kind = .header });

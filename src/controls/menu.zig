@@ -78,23 +78,23 @@ test "Ctrl+Plus and Ctrl+Minus match the main keyboard and the keypad" {
 fn keyNamed(name: []const u8) ?platform.Key {
     if (name.len == 1) {
         const ch = std.ascii.toLower(name[0]);
-        if (ch >= 'a' and ch <= 'z') return @enumFromInt(@backingInt(platform.Key.a) + (ch - 'a'));
-        if (ch >= '0' and ch <= '9') return @enumFromInt(@backingInt(platform.Key.digit_0) + (ch - '0'));
+        if (ch >= 'a' and ch <= 'z') return @fromBackingInt(@intCast(@backingInt(platform.Key.a) + (ch - 'a')));
+        if (ch >= '0' and ch <= '9') return @fromBackingInt(@intCast(@backingInt(platform.Key.digit_0) + (ch - '0')));
         return null;
     }
     if ((name[0] == 'F' or name[0] == 'f') and name.len <= 3) {
         const n = std.fmt.parseInt(u8, name[1..], 10) catch return null;
-        if (n >= 1 and n <= 12) return @enumFromInt(@backingInt(platform.Key.f1) + (n - 1));
+        if (n >= 1 and n <= 12) return @fromBackingInt(@intCast(@backingInt(platform.Key.f1) + (n - 1)));
     }
     const table = [_]struct { []const u8, platform.Key }{
-        .{ "Enter", .enter },       .{ "Return", .enter },     .{ "Esc", .escape },
-        .{ "Escape", .escape },     .{ "Tab", .tab },          .{ "Backspace", .backspace },
-        .{ "Delete", .delete },     .{ "Del", .delete },       .{ "Insert", .insert },
-        .{ "Ins", .insert },        .{ "Home", .home },        .{ "End", .end },
-        .{ "PageUp", .page_up },    .{ "PgUp", .page_up },     .{ "PageDown", .page_down },
-        .{ "PgDn", .page_down },    .{ "Left", .left },        .{ "Right", .right },
-        .{ "Up", .up },             .{ "Down", .down },        .{ "Space", .space },
-        .{ "Plus", .plus },         .{ "Minus", .minus },
+        .{ "Enter", .enter },    .{ "Return", .enter }, .{ "Esc", .escape },
+        .{ "Escape", .escape },  .{ "Tab", .tab },      .{ "Backspace", .backspace },
+        .{ "Delete", .delete },  .{ "Del", .delete },   .{ "Insert", .insert },
+        .{ "Ins", .insert },     .{ "Home", .home },    .{ "End", .end },
+        .{ "PageUp", .page_up }, .{ "PgUp", .page_up }, .{ "PageDown", .page_down },
+        .{ "PgDn", .page_down }, .{ "Left", .left },    .{ "Right", .right },
+        .{ "Up", .up },          .{ "Down", .down },    .{ "Space", .space },
+        .{ "Plus", .plus },      .{ "Minus", .minus },
     };
     for (table) |e| if (std.ascii.eqlIgnoreCase(name, e[0])) return e[1];
     return null;

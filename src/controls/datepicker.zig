@@ -253,7 +253,7 @@ pub const Calendar = struct {
 
     /// The date in the top-left cell of the days grid.
     fn gridStart(self: *const Calendar) Date {
-        const offset = @mod(@as(i64, @intFromEnum(self.shown.weekday())) - @intFromEnum(self.firstWeekday()), 7);
+        const offset = @mod(@as(i64, @backingInt(self.shown.weekday())) - @backingInt(self.firstWeekday()), 7);
         return self.shown.addDays(-offset);
     }
 
@@ -308,7 +308,7 @@ pub const Calendar = struct {
             const day: u8 = @intCast(((start_day - 1 + step) % dim) + 1);
             const cand: Date = .{ .year = self.shown.year, .month = self.shown.month, .day = day };
             if (!self.inRange(cand)) continue;
-            const name = datetime.weekday_names[@intFromEnum(cand.weekday())];
+            const name = datetime.weekday_names[@backingInt(cand.weekday())];
             if (startsWithIgnoreCase(name, prefix)) return cand;
         }
         return null;
@@ -812,7 +812,7 @@ pub const Calendar = struct {
         const t = ctx.theme;
         const c = ctx.canvas;
         // Weekday names.
-        const first = @intFromEnum(self.firstWeekday());
+        const first = @backingInt(self.firstWeekday());
         for (0..7) |col| {
             const wd = (first + col) % 7;
             const r: gfx.Rect = .{ .x = pad + @as(f32, @floatFromInt(col)) * cell, .y = pad + header_h, .w = cell, .h = weekday_h };

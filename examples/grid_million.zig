@@ -61,7 +61,7 @@ const People = struct {
             .time => |x| .{ .time = x },
         };
         const h = mix(row, field);
-        return switch (@as(Field, @enumFromInt(field))) {
+        return switch (@as(Field, @fromBackingInt(@intCast(field)))) {
             .id => .{ .int = @intCast(row + 1) },
             .name => .{ .text = std.fmt.bufPrint(scratch, "{s} {s}", .{
                 first_names[h % first_names.len],
@@ -79,7 +79,7 @@ const People = struct {
     }
 
     pub fn setCell(self: *People, row: usize, field: usize, value: lt.CellValue) bool {
-        const stored: Stored = switch (@as(Field, @enumFromInt(field))) {
+        const stored: Stored = switch (@as(Field, @fromBackingInt(@intCast(field)))) {
             .id => return false,
             .joined => switch (value) {
                 .date => |x| .{ .date = x },
@@ -186,9 +186,9 @@ const App = struct {
     fn onGroup(self: *App, cb: *lt.ComboBox) void {
         self.grid.setGroupBy(switch (cb.selectedIndex() orelse 0) {
             0 => null,
-            1 => @intFromEnum(Field.city),
-            2 => @intFromEnum(Field.active),
-            else => @intFromEnum(Field.orders),
+            1 => @backingInt(Field.city),
+            2 => @backingInt(Field.active),
+            else => @backingInt(Field.orders),
         });
         self.describe();
     }
@@ -221,14 +221,14 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     app.grid = try lt.DataGrid.create(gpa, .{
         .source = .of(People, &app.people),
         .columns = &.{
-            .{ .title = "#", .field = @intFromEnum(Field.id), .width = 90, .format = .{ .grouping = true }, .editor = .none },
-            .{ .title = "Name", .field = @intFromEnum(Field.name), .width = 180 },
-            .{ .title = "City", .field = @intFromEnum(Field.city), .width = 140, .editor = .choice, .choices = &cities },
-            .{ .title = "Joined", .field = @intFromEnum(Field.joined), .width = 140, .editor = .date },
-            .{ .title = "Starts", .field = @intFromEnum(Field.starts), .width = 90, .time_step = 15 },
-            .{ .title = "Orders", .field = @intFromEnum(Field.orders), .width = 90 },
-            .{ .title = "Balance", .field = @intFromEnum(Field.balance), .width = 130, .format = .{ .decimals = 2, .grouping = true } },
-            .{ .title = "Active", .field = @intFromEnum(Field.active), .width = 80 },
+            .{ .title = "#", .field = @backingInt(Field.id), .width = 90, .format = .{ .grouping = true }, .editor = .none },
+            .{ .title = "Name", .field = @backingInt(Field.name), .width = 180 },
+            .{ .title = "City", .field = @backingInt(Field.city), .width = 140, .editor = .choice, .choices = &cities },
+            .{ .title = "Joined", .field = @backingInt(Field.joined), .width = 140, .editor = .date },
+            .{ .title = "Starts", .field = @backingInt(Field.starts), .width = 90, .time_step = 15 },
+            .{ .title = "Orders", .field = @backingInt(Field.orders), .width = 90 },
+            .{ .title = "Balance", .field = @backingInt(Field.balance), .width = 130, .format = .{ .decimals = 2, .grouping = true } },
+            .{ .title = "Active", .field = @backingInt(Field.active), .width = 80 },
         },
         .on_sort = changed,
         .on_current_change = changed,

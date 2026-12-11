@@ -71,7 +71,7 @@ pub const Date = struct {
 
     pub fn weekday(d: Date) Weekday {
         // 1970-01-01 was a Thursday.
-        return @enumFromInt(@as(u3, @intCast(@mod(d.toDays() + 3, 7))));
+        return @fromBackingInt(@intCast(@as(u3, @intCast(@mod(d.toDays() + 3, 7)))));
     }
 
     pub fn addDays(d: Date, n: i64) Date {

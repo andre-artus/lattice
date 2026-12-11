@@ -862,13 +862,13 @@ pub const TimePopup = struct {
     }
 
     fn centerRow(self: *TimePopup, col: TimePart, row: usize) void {
-        const idx = @intFromEnum(col);
+        const idx = @backingInt(col);
         const y = @as(f32, @floatFromInt(row)) * row_h;
         self.scroll[idx] = std.math.clamp(y - (list_h - row_h) / 2, 0, self.maxScroll(col));
     }
 
     fn ensureVisible(self: *TimePopup, col: TimePart, row: usize) void {
-        const idx = @intFromEnum(col);
+        const idx = @backingInt(col);
         const top = @as(f32, @floatFromInt(row)) * row_h;
         const bot = top + row_h;
         if (top < self.scroll[idx]) {
@@ -882,7 +882,7 @@ pub const TimePopup = struct {
     fn centerAll(self: *TimePopup) void {
         self.centerRow(.hour, self.selectedRow(.hour));
         self.centerRow(.minute, self.selectedRow(.minute));
-        if (!self.locale.hour24) self.scroll[@intFromEnum(TimePart.period)] = 0;
+        if (!self.locale.hour24) self.scroll[@backingInt(TimePart.period)] = 0;
     }
 
     fn pickRow(self: *TimePopup, col: TimePart, row: usize) void {
@@ -960,14 +960,14 @@ pub const TimePopup = struct {
         const max_col: usize = if (self.locale.hour24) 1 else 2;
         switch (k.key) {
             .left => {
-                const c = @intFromEnum(self.active_col);
-                if (c > 0) self.active_col = @enumFromInt(c - 1);
+                const c = @backingInt(self.active_col);
+                if (c > 0) self.active_col = @fromBackingInt(@intCast(c - 1));
                 self.base.invalidate();
                 return true;
             },
             .right => {
-                const c = @intFromEnum(self.active_col);
-                if (c < max_col) self.active_col = @enumFromInt(c + 1);
+                const c = @backingInt(self.active_col);
+                if (c < max_col) self.active_col = @fromBackingInt(@intCast(c + 1));
                 self.base.invalidate();
                 return true;
             },
@@ -1017,7 +1017,7 @@ pub const TimePopup = struct {
     // ------------------------------------------------------------ geometry & hit-testing
 
     pub fn colRect(self: *const TimePopup, col: TimePart) gfx.Rect {
-        const idx = @intFromEnum(col);
+        const idx = @backingInt(col);
         const cw = self.colWidth();
         return .{
             .x = pad + @as(f32, @floatFromInt(idx)) * (cw + 1),
@@ -1046,7 +1046,7 @@ pub const TimePopup = struct {
         for (cols) |col| {
             const r = self.colRect(col);
             if (r.contains(p)) {
-                const y = p.y - r.y + self.scroll[@intFromEnum(col)];
+                const y = p.y - r.y + self.scroll[@backingInt(col)];
                 if (y < 0) return .none;
                 const row: usize = @intFromFloat(y / row_h);
                 if (row < self.colCount(col)) return .{ .item = .{ .col = col, .row = row } };
@@ -1086,7 +1086,7 @@ pub const TimePopup = struct {
             }
             // Header caption.
             const hr: gfx.Rect = .{ .x = cr.x, .y = pad, .w = cr.w, .h = header_h };
-            if (gfx.TextLayout.init(ctx.ui.textSystem(), titles[@intFromEnum(col)], t.caption, .{})) |l| {
+            if (gfx.TextLayout.init(ctx.ui.textSystem(), titles[@backingInt(col)], t.caption, .{})) |l| {
                 var layout = l;
                 defer layout.deinit();
                 c.drawText(&layout, .{ .x = hr.x + (hr.w - layout.size().w) / 2, .y = hr.y + (hr.h - layout.size().h) / 2 }, t.text_muted);
@@ -1095,7 +1095,7 @@ pub const TimePopup = struct {
             // Scrollable rows.
             c.pushClip(cr);
             const n = self.colCount(col);
-            const sc = self.scroll[@intFromEnum(col)];
+            const sc = self.scroll[@backingInt(col)];
             const sel_row = self.selectedRow(col);
             const first_vis: usize = @intFromFloat(@max(0, @floor(sc / row_h)));
             const last_vis: usize = @min(n, first_vis + visible_rows + 2);
@@ -1198,7 +1198,7 @@ pub const TimePopup = struct {
                 const cols: []const TimePart = if (self.locale.hour24) &.{ .hour, .minute } else &.{ .hour, .minute, .period };
                 for (cols) |col| {
                     if (self.colRect(col).contains(wh.pos)) {
-                        const idx = @intFromEnum(col);
+                        const idx = @backingInt(col);
                         self.scroll[idx] = std.math.clamp(self.scroll[idx] - wh.delta.y * row_h, 0, self.maxScroll(col));
                         self.hot = self.hitTest(wh.pos);
                         w.invalidate();

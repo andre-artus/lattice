@@ -281,7 +281,7 @@ pub const Platform = struct {
         if (localeString(base.LOCALE_SSHORTDATE, &buf)) |s| loc.fromDatePattern(s);
         if (localeString(base.LOCALE_STIMEFORMAT, &buf)) |s| loc.fromTimePattern(s);
         if (localeString(base.LOCALE_IFIRSTDAYOFWEEK, &buf)) |s| {
-            if (s.len > 0 and s[0] >= '0' and s[0] <= '6') loc.first_weekday = @enumFromInt(s[0] - '0');
+            if (s.len > 0 and s[0] >= '0' and s[0] <= '6') loc.first_weekday = @fromBackingInt(@intCast(s[0] - '0'));
         }
         if (localeString(base.LOCALE_S1159, &self.am_buf)) |s| if (s.len > 0) {
             loc.am = s;

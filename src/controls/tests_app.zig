@@ -52,7 +52,7 @@ test "dropped files reach on_files_dropped with their position" {
     f.ui.on_files_dropped = .of(Log, &log, Log.onDrop);
     f.window().inject(.{ .files_dropped = .{ .pos = .{ .x = 10, .y = 20 }, .paths = &.{ "C:/a/one.svg", "C:/a/two.svg" } } });
     try expectEqual(2, log.count);
-    try expectEqualStrings("C:/a/one.svg",log.first[0..log.first_len]);
+    try expectEqualStrings("C:/a/one.svg", log.first[0..log.first_len]);
     try expectEqual(20, log.pos_y);
 }
 

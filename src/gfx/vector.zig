@@ -148,8 +148,8 @@ const Style = struct {
 };
 
 const skipped_elements = [_][]const u8{
-    "defs", "title", "desc", "metadata", "symbol", "clipPath", "mask", "pattern", "marker",
-    "linearGradient", "radialGradient", "filter", "text", "foreignObject", "script",
+    "defs",           "title",          "desc",   "metadata", "symbol",        "clipPath", "mask", "pattern", "marker",
+    "linearGradient", "radialGradient", "filter", "text",     "foreignObject", "script",
 };
 
 const Parser = struct {
