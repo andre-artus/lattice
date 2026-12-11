@@ -651,35 +651,50 @@ pub const Store = struct {
             for (self.accounts.items) |a| try self.account_names.append(self.gpa, a.name);
         }
 
-        // 2. Categories with totals for the active date range (or latest month when unfiltered).
+        // 2. Categories with totals for the active date range (or the latest month when
+        //    unfiltered). The totals are summed in a subquery limited by date, so SQLite reads
+        //    only that range through idx_tx_date instead of every transaction.
         {
             var from_buf: [16]u8 = undefined;
             var to_buf: [16]u8 = undefined;
-            const has_range = totals and (filter.date_from != null or filter.date_to != null);
-            const from_s: []const u8 = if (filter.date_from) |d| d.iso(&from_buf) else "0000-01-01";
-            const to_s: []const u8 = if (filter.date_to) |d| d.iso(&to_buf) else "9999-12-31";
+            var from_s: []const u8 = "0000-01-01";
+            var to_s: []const u8 = "9999-12-31";
+            if (filter.date_from != null or filter.date_to != null) {
+                if (filter.date_from) |d| from_s = d.iso(&from_buf);
+                if (filter.date_to) |d| to_s = d.iso(&to_buf);
+            } else if (totals) {
+                // The month of the newest transaction: "YYYY-MM-01" to "YYYY-MM-31" (dates
+                // are ISO strings, so this covers any month). No transactions: no range.
+                from_s = "~";
+                to_s = "";
+                const latest = try self.prepare("SELECT MAX(tx_date) FROM transactions");
+                defer _ = sqlite3_finalize(latest);
+                if (sqlite3_step(latest) == SQLITE_ROW) {
+                    const max = colText(latest, 0);
+                    if (max.len >= 7) {
+                        from_s = std.fmt.bufPrint(&from_buf, "{s}-01", .{max[0..7]}) catch unreachable;
+                        to_s = std.fmt.bufPrint(&to_buf, "{s}-31", .{max[0..7]}) catch unreachable;
+                    }
+                }
+            }
             const sql = if (!totals)
                 \\SELECT id, name, is_income, monthly_budget_cents, 0
                 \\FROM categories
                 \\ORDER BY is_income DESC, name ASC
-            else if (has_range)
-                \\SELECT c.id, c.name, c.is_income, c.monthly_budget_cents,
-                \\       COALESCE(SUM(CASE WHEN t.tx_date >= ?1 AND t.tx_date <= ?2 THEN ABS(t.amount_cents) ELSE 0 END), 0)
-                \\FROM categories c
-                \\LEFT JOIN transactions t ON t.category_id = c.id
-                \\GROUP BY c.id
-                \\ORDER BY c.is_income DESC, c.name ASC
             else
-                \\SELECT c.id, c.name, c.is_income, c.monthly_budget_cents,
-                \\       COALESCE(SUM(CASE WHEN substr(t.tx_date, 1, 7) = (SELECT COALESCE(MAX(substr(tx_date, 1, 7)), '') FROM transactions) THEN ABS(t.amount_cents) ELSE 0 END), 0)
+                \\SELECT c.id, c.name, c.is_income, c.monthly_budget_cents, COALESCE(s.total, 0)
                 \\FROM categories c
-                \\LEFT JOIN transactions t ON t.category_id = c.id
-                \\GROUP BY c.id
+                \\LEFT JOIN (
+                \\    SELECT category_id, SUM(ABS(amount_cents)) AS total
+                \\    FROM transactions
+                \\    WHERE tx_date >= ?1 AND tx_date <= ?2
+                \\    GROUP BY category_id
+                \\) s ON s.category_id = c.id
                 \\ORDER BY c.is_income DESC, c.name ASC
             ;
             const stmt = try self.prepare(sql);
             defer _ = sqlite3_finalize(stmt);
-            if (has_range) {
+            if (totals) {
                 try self.bindText(stmt, 1, from_s);
                 try self.bindText(stmt, 2, to_s);
             }
@@ -704,13 +719,15 @@ pub const Store = struct {
     }
 
     /// Refreshes accounts (with live balances), categories (with spend/income totals),
-    /// filtered transactions, and summary aggregates from SQLite.
+    /// filtered transactions, and the summary from SQLite. The summary is added up from
+    /// the loaded rows, which are all the matching ones; a store that loads only a window
+    /// of rows would need an SQL aggregate over the same filter instead.
     pub fn reload(self: *Store, filter: Filter) Error!void {
         self.freeCaches();
         const arena = self.arena.allocator();
         try self.loadLookups(filter, true);
 
-        // 3. Build shared WHERE clause for filtered transactions and summary.
+        // 3. Build the WHERE clause for the filtered transactions.
         var where: std.ArrayList(u8) = .empty;
         defer where.deinit(self.gpa);
         try where.appendSlice(self.gpa, " WHERE 1=1");
@@ -769,6 +786,7 @@ pub const Store = struct {
             defer cat_names.deinit(self.gpa);
             for (self.categories.items) |c| try cat_names.put(self.gpa, c.id, c.name);
 
+            var sum: Summary = .{};
             while (true) {
                 const rc = sqlite3_step(stmt);
                 if (rc == SQLITE_DONE) break;
@@ -793,41 +811,15 @@ pub const Store = struct {
                     .amount_cents = sqlite3_column_int64(stmt, 7),
                     .cleared = sqlite3_column_int64(stmt, 8) != 0,
                 });
+                const r = &self.rows.items[self.rows.items.len - 1];
+                if (r.amount_cents > 0) sum.income_cents += r.amount_cents else sum.expense_cents -= r.amount_cents;
+                if (!r.cleared) sum.uncleared_count += 1;
             }
+            sum.count = self.rows.items.len;
+            sum.net_cents = sum.income_cents - sum.expense_cents;
+            self.summary = sum;
         }
 
-        // 3b. SQL aggregate summary over the same filter.
-        {
-            var sql: std.ArrayList(u8) = .empty;
-            defer sql.deinit(self.gpa);
-            try sql.appendSlice(self.gpa,
-                \\SELECT COUNT(*),
-                \\       COALESCE(SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END), 0),
-                \\       COALESCE(SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END), 0),
-                \\       COALESCE(SUM(t.amount_cents), 0),
-                \\       COALESCE(SUM(CASE WHEN t.cleared = 0 THEN 1 ELSE 0 END), 0)
-                \\FROM transactions t
-                \\JOIN accounts a ON a.id = t.account_id
-                \\JOIN categories c ON c.id = t.category_id
-            );
-            try sql.appendSlice(self.gpa, where.items);
-
-            const stmt = try self.prepare(sql.items);
-            defer _ = sqlite3_finalize(stmt);
-            try bindFilter(self, stmt, filter, like_buf.items, &from_buf, &to_buf);
-
-            if (sqlite3_step(stmt) == SQLITE_ROW) {
-                self.summary = .{
-                    .count = @intCast(@max(0, sqlite3_column_int64(stmt, 0))),
-                    .income_cents = sqlite3_column_int64(stmt, 1),
-                    .expense_cents = sqlite3_column_int64(stmt, 2),
-                    .net_cents = sqlite3_column_int64(stmt, 3),
-                    .uncleared_count = @intCast(@max(0, sqlite3_column_int64(stmt, 4))),
-                };
-            } else {
-                self.summary = .{};
-            }
-        }
         self.syncDataVersion();
     }
 
@@ -1244,8 +1236,41 @@ test "sqlite store: generateBulk writes deterministic, date-ordered rows" {
         try testing.expect(st.summary.uncleared_count > 0);
         try testing.expect(st.summary.income_cents > 0 and st.summary.expense_cents > 0);
         sum.* = st.summary.net_cents;
+        try expectTotalsMatchRows(&st, .{ .year = 2026, .month = 12, .day = 1 }, .{ .year = 2026, .month = 12, .day = 31 });
+        try expectSummaryMatchesRows(&st);
+        // With a date range, the totals cover that range; the summary covers the filtered rows.
+        const from: lt.Date = .{ .year = 2026, .month = 11, .day = 20 };
+        const to: lt.Date = .{ .year = 2026, .month = 11, .day = 30 };
+        try st.reload(.{ .date_from = from, .date_to = to, .uncleared_only = false });
+        try expectTotalsMatchRows(&st, from, to);
+        try expectSummaryMatchesRows(&st);
+        try st.reload(.{ .query = "#04", .uncleared_only = true });
+        try testing.expect(st.rows.items.len > 0);
+        try expectSummaryMatchesRows(&st);
         // Refuses a database that already has data.
         try testing.expectError(Error.InvalidInput, st.generateBulk(.{ .rows = 10 }));
     }
     try testing.expectEqual(sums[0], sums[1]);
+}
+
+/// Checks each category's total against a sum over the loaded rows dated `from`..`to`
+/// (the rows must include every transaction in that range).
+fn expectTotalsMatchRows(st: *const Store, from: lt.Date, to: lt.Date) !void {
+    for (st.categories.items) |c| {
+        var want: i64 = 0;
+        for (st.rows.items) |r| {
+            if (r.category_id == c.id and r.date.order(from) != .lt and r.date.order(to) != .gt) want += @intCast(@abs(r.amount_cents));
+        }
+        try testing.expectEqual(want, c.total_cents);
+    }
+}
+
+fn expectSummaryMatchesRows(st: *const Store) !void {
+    var want: Summary = .{ .count = st.rows.items.len };
+    for (st.rows.items) |r| {
+        if (r.amount_cents > 0) want.income_cents += r.amount_cents else want.expense_cents -= r.amount_cents;
+        if (!r.cleared) want.uncleared_count += 1;
+    }
+    want.net_cents = want.income_cents - want.expense_cents;
+    try testing.expectEqual(want, st.summary);
 }
