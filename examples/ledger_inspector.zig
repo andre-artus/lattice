@@ -34,6 +34,8 @@ const App = struct {
     grid: *lt.DataGrid = undefined,
     context: *lt.ContextMenu = undefined,
     watcher: *ledger.DbWatcher = undefined,
+    /// Reloads shortly after typing in the search box stops, not on every keystroke.
+    search_delay: *ledger.Debounce = undefined,
 
     // Side Inspector controls
     insp_heading: *lt.Label = undefined,
@@ -236,6 +238,7 @@ const App = struct {
     }
 
     fn reloadAndSync(self: *App, keep_id: ?i64) void {
+        self.search_delay.cancel(); // this reload already uses the current search text
         const flt = self.currentFilter();
         self.store.reload(flt) catch {
             self.showError(self.store.lastError());
@@ -301,6 +304,10 @@ const App = struct {
     }
 
     fn onSearchChange(self: *App, _: *lt.TextBox) void {
+        if (self.rebuilding_combos) return;
+        self.search_delay.trigger();
+    }
+    fn onSearchSettled(self: *App, _: void) void {
         self.onFilterChanged();
     }
     fn onFilterCombo(self: *App, _: *lt.ComboBox) void {
@@ -782,12 +789,16 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
     });
 
     app.watcher = try ledger.DbWatcher.create(gpa, app.platform, &app.store, .of(App, app, App.onExternalChange));
+    app.search_delay = try ledger.Debounce.create(gpa, search_delay_ms, .of(App, app, App.onSearchSettled));
     const root = try lt.Grid.create(gpa, .{
         .rows = &.{ .auto, .auto, .auto, .fill, .auto },
-        .children = &.{ menus.widget(), toolbar.widget(), filter_bar.widget(), split.widget(), status_bar.widget(), app.watcher.widget() },
+        .children = &.{ menus.widget(), toolbar.widget(), filter_bar.widget(), split.widget(), status_bar.widget(), app.watcher.widget(), app.search_delay.widget() },
     });
     return root.widget();
 }
+
+/// How long the search box waits after the last keystroke before querying SQLite.
+const search_delay_ms: u32 = 250;
 
 pub fn main(init: std.process.Init) !void {
     var dbg: std.heap.DebugAllocator(.{}) = .init;

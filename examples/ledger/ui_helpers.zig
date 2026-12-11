@@ -301,3 +301,71 @@ pub const DbWatcher = struct {
         }
     }
 };
+
+/// Calls `on_fire` once, `delay_ms` after the last `trigger`: for reloading after typing
+/// stops instead of on every keystroke. An invisible widget, because timers are delivered
+/// to widgets; put it in the UI tree.
+pub const Debounce = struct {
+    base: lt.Widget,
+    delay_ms: u32,
+    on_fire: lt.Callback(void),
+    timer_id: usize = 0,
+
+    const vtable: lt.core.VTable = .{
+        .destroy = destroy,
+        .measure = measure,
+        .event = event,
+    };
+
+    pub fn create(gpa: std.mem.Allocator, delay_ms: u32, on_fire: lt.Callback(void)) !*Debounce {
+        const self = try gpa.create(Debounce);
+        self.* = .{ .base = .init(&vtable, gpa, .{}), .delay_ms = delay_ms, .on_fire = on_fire };
+        self.base.flags.hit_test = false;
+        self.base.flags.visible = false;
+        return self;
+    }
+
+    pub fn widget(self: *Debounce) *lt.Widget {
+        return &self.base;
+    }
+
+    /// (Re)starts the delay.
+    pub fn trigger(self: *Debounce) void {
+        self.cancel();
+        if (self.base.ui) |ui| self.timer_id = ui.startTimer(&self.base, self.delay_ms);
+        // Not in a UI yet: nothing would ever fire the timer, so fire now.
+        if (self.timer_id == 0) self.on_fire.call({});
+    }
+
+    /// Drops a pending call, e.g. when a reload happens for another reason anyway.
+    pub fn cancel(self: *Debounce) void {
+        if (self.timer_id == 0) return;
+        if (self.base.ui) |ui| ui.stopTimer(self.timer_id);
+        self.timer_id = 0;
+    }
+
+    pub fn pending(self: *const Debounce) bool {
+        return self.timer_id != 0;
+    }
+
+    fn destroy(w: *lt.Widget) void {
+        const self = w.as(Debounce);
+        self.cancel();
+        w.gpa.destroy(self);
+    }
+
+    fn measure(_: *lt.Widget, _: *lt.Ui, _: lt.Size) lt.Size {
+        return .{};
+    }
+
+    fn event(w: *lt.Widget, _: *lt.core.EventContext, e: lt.core.Event) void {
+        const self = w.as(Debounce);
+        switch (e) {
+            .timer => |id| if (id == self.timer_id) {
+                self.cancel(); // timers repeat; this one fires once
+                self.on_fire.call({});
+            },
+            else => {},
+        }
+    }
+};

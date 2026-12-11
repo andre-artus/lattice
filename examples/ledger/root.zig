@@ -19,6 +19,7 @@ pub const syncGridChoices = ui.syncGridChoices;
 pub const initialDbPath = ui.initialDbPath;
 pub const BudgetDialog = ui.BudgetDialog;
 pub const DbWatcher = ui.DbWatcher;
+pub const Debounce = ui.Debounce;
 
 test {
     _ = db;

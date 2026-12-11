@@ -141,7 +141,8 @@ const schema_sql: [:0]const u8 =
     \\    cleared      INTEGER NOT NULL DEFAULT 0,
     \\    notes        TEXT NOT NULL DEFAULT ''
     \\);
-    \\CREATE INDEX IF NOT EXISTS idx_tx_date     ON transactions(tx_date DESC, tx_time DESC);
+    \\DROP INDEX IF EXISTS idx_tx_date;
+    \\CREATE INDEX IF NOT EXISTS idx_tx_datetime ON transactions(tx_date, tx_time);
     \\CREATE INDEX IF NOT EXISTS idx_tx_account  ON transactions(account_id);
     \\CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
 ;
@@ -488,7 +489,7 @@ pub const Store = struct {
         // date row by row; durability does not matter for a file built from scratch.
         try self.execSql(
             \\PRAGMA synchronous = OFF;
-            \\DROP INDEX IF EXISTS idx_tx_date;
+            \\DROP INDEX IF EXISTS idx_tx_datetime;
             \\DROP INDEX IF EXISTS idx_tx_account;
             \\DROP INDEX IF EXISTS idx_tx_category;
             \\BEGIN TRANSACTION;
@@ -653,7 +654,7 @@ pub const Store = struct {
 
         // 2. Categories with totals for the active date range (or the latest month when
         //    unfiltered). The totals are summed in a subquery limited by date, so SQLite reads
-        //    only that range through idx_tx_date instead of every transaction.
+        //    only that range through idx_tx_datetime instead of every transaction.
         {
             var from_buf: [16]u8 = undefined;
             var to_buf: [16]u8 = undefined;
@@ -772,6 +773,8 @@ pub const Store = struct {
                 \\JOIN categories c ON c.id = t.category_id
             );
             try sql.appendSlice(self.gpa, where.items);
+            // Newest first. idx_tx_datetime is ascending (ending in the rowid), so SQLite reads
+            // it backwards in exactly this order; a DESC index made it sort the ties by id itself.
             try sql.appendSlice(self.gpa, " ORDER BY t.tx_date DESC, t.tx_time DESC, t.id DESC");
 
             const stmt = try self.prepare(sql.items);
