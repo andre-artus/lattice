@@ -4,6 +4,10 @@
 //! (date, time, account, category, payee, exact integer `amount_cents`, cleared, notes).
 //! Runs with `PRAGMA foreign_keys = ON`, WAL journal mode on disk files, parameterized
 //! statements, and SQL aggregates for totals, account balances, and category spend.
+//!
+//! `reload` keeps every filtered row in memory for the grid. Its strings live in one arena
+//! that is reset on the next reload; rows borrow account and category names from the
+//! cached lists, and notes are not loaded with rows (`notesFor` reads one row's notes).
 
 const std = @import("std");
 const lt = @import("lattice");
@@ -29,6 +33,7 @@ extern "c" fn sqlite3_free(ptr: ?*anyopaque) void;
 extern "c" fn sqlite3_prepare_v2(db: *sqlite3, zSql: [*]const u8, nByte: c_int, ppStmt: *?*sqlite3_stmt, pzTail: ?*[*]const u8) c_int;
 extern "c" fn sqlite3_step(stmt: *sqlite3_stmt) c_int;
 extern "c" fn sqlite3_finalize(stmt: *sqlite3_stmt) c_int;
+extern "c" fn sqlite3_reset(stmt: *sqlite3_stmt) c_int;
 extern "c" fn sqlite3_bind_int64(stmt: *sqlite3_stmt, idx: c_int, val: i64) c_int;
 extern "c" fn sqlite3_bind_text(stmt: *sqlite3_stmt, idx: c_int, text: [*]const u8, nByte: c_int, dtor: Destructor) c_int;
 extern "c" fn sqlite3_column_int64(stmt: *sqlite3_stmt, col: c_int) i64;
@@ -52,33 +57,36 @@ pub const Error = error{
 
 pub const Account = struct {
     id: i64,
-    name: []u8,
-    kind: []u8,
+    name: []const u8,
+    kind: []const u8,
     balance_cents: i64 = 0,
 };
 
 pub const Category = struct {
     id: i64,
-    name: []u8,
+    name: []const u8,
     is_income: bool,
     monthly_budget_cents: i64 = 0,
     /// Positive total of activity in this category (expense magnitude or income total).
     total_cents: i64 = 0,
 };
 
+/// A cached row. Its strings are valid until the next `reload` (or `close`); notes are
+/// not cached, read them with `Store.notesFor`.
 pub const Transaction = struct {
     id: i64,
     date: lt.Date,
     time: lt.Time,
     account_id: i64,
-    account_name: []u8,
+    /// Borrowed from `Store.accounts`.
+    account_name: []const u8,
     category_id: i64,
-    category_name: []u8,
+    /// Borrowed from `Store.categories`.
+    category_name: []const u8,
     is_income: bool,
-    payee: []u8,
+    payee: []const u8,
     amount_cents: i64,
     cleared: bool,
-    notes: []u8,
 };
 
 pub const TransactionInput = struct {
@@ -138,12 +146,36 @@ const schema_sql: [:0]const u8 =
     \\CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
 ;
 
+const seed_accounts = [_]struct { name: []const u8, kind: []const u8 }{
+    .{ .name = "Checking", .kind = "Bank" },
+    .{ .name = "Savings", .kind = "Bank" },
+    .{ .name = "Credit Card", .kind = "Credit" },
+    .{ .name = "Cash", .kind = "Cash" },
+};
+
+const seed_cats = [_]struct { name: []const u8, income: i64, budget: i64 }{
+    .{ .name = "Salary", .income = 1, .budget = 0 },
+    .{ .name = "Freelance", .income = 1, .budget = 0 },
+    .{ .name = "Housing", .income = 0, .budget = 1600_00 },
+    .{ .name = "Groceries", .income = 0, .budget = 550_00 },
+    .{ .name = "Dining", .income = 0, .budget = 250_00 },
+    .{ .name = "Utilities", .income = 0, .budget = 220_00 },
+    .{ .name = "Transport", .income = 0, .budget = 180_00 },
+    .{ .name = "Entertainment", .income = 0, .budget = 150_00 },
+    .{ .name = "Health", .income = 0, .budget = 120_00 },
+    .{ .name = "Subscriptions", .income = 0, .budget = 90_00 },
+};
+
 // ---------------------------------------------------------------- Store
 
 pub const Store = struct {
     gpa: std.mem.Allocator,
     db: ?*sqlite3 = null,
     path: []u8 = &.{},
+    /// Holds the strings of `accounts`, `categories` and `rows`; reset by each reload.
+    arena: std.heap.ArenaAllocator,
+    /// Backs the slice `notesFor` returns.
+    notes_buf: std.ArrayList(u8) = .empty,
     accounts: std.ArrayList(Account) = .empty,
     categories: std.ArrayList(Category) = .empty,
     rows: std.ArrayList(Transaction) = .empty,
@@ -157,7 +189,7 @@ pub const Store = struct {
     err_len: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator) Store {
-        return .{ .gpa = gpa };
+        return .{ .gpa = gpa, .arena = .init(gpa) };
     }
 
     pub fn deinit(self: *Store) void {
@@ -167,6 +199,8 @@ pub const Store = struct {
         self.rows.deinit(self.gpa);
         self.account_names.deinit(self.gpa);
         self.category_names.deinit(self.gpa);
+        self.notes_buf.deinit(self.gpa);
+        self.arena.deinit();
     }
 
     pub fn close(self: *Store) void {
@@ -199,20 +233,10 @@ pub const Store = struct {
     }
 
     fn freeCaches(self: *Store) void {
-        for (self.accounts.items) |a| {
-            self.gpa.free(a.name);
-            self.gpa.free(a.kind);
-        }
         self.accounts.clearRetainingCapacity();
-        for (self.categories.items) |c| self.gpa.free(c.name);
         self.categories.clearRetainingCapacity();
-        for (self.rows.items) |r| {
-            self.gpa.free(r.account_name);
-            self.gpa.free(r.category_name);
-            self.gpa.free(r.payee);
-            self.gpa.free(r.notes);
-        }
         self.rows.clearRetainingCapacity();
+        _ = self.arena.reset(.retain_capacity);
         self.account_names.clearRetainingCapacity();
         self.category_names.clearRetainingCapacity();
     }
@@ -263,7 +287,8 @@ pub const Store = struct {
     }
 
     /// Opens `path` (or `":memory:"`), ensures the schema exists, and seeds sample data if
-    /// the database has no accounts yet.
+    /// the database has no accounts yet. Loads only the account and category lists; call
+    /// `reload` with the UI's filter to load rows and totals.
     pub fn open(self: *Store, path: []const u8, seed_if_empty: bool) Error!void {
         self.close();
         self.err_len = 0;
@@ -297,10 +322,11 @@ pub const Store = struct {
         if (seed_if_empty and try self.countAccounts() == 0) {
             try self.seedSampleData();
         }
-        try self.reload(.{});
+        try self.loadLookupsOnly();
     }
 
-    /// Drops and recreates all ledger tables in the current database and seeds fresh sample data.
+    /// Drops and recreates all ledger tables in the current database and seeds fresh sample
+    /// data. Like `open`, loads only the account and category lists; call `reload` next.
     pub fn resetSampleData(self: *Store) Error!void {
         try self.execSql(
             \\BEGIN TRANSACTION;
@@ -311,11 +337,12 @@ pub const Store = struct {
             \\COMMIT;
         );
         try self.seedSampleData();
-        try self.reload(.{});
+        try self.loadLookupsOnly();
     }
 
     /// Opens a brand-new empty schema at `path` (dropping any existing ledger tables if `path`
-    /// already existed) and optionally seeds sample data.
+    /// already existed) and optionally seeds sample data. Like `open`, loads only the account
+    /// and category lists; call `reload` next.
     pub fn createNew(self: *Store, path: []const u8, seed: bool) Error!void {
         try self.open(path, false);
         try self.execSql(
@@ -326,7 +353,7 @@ pub const Store = struct {
             \\COMMIT;
         );
         if (seed) try self.seedSampleData();
-        try self.reload(.{});
+        try self.loadLookupsOnly();
     }
 
     fn countAccounts(self: *Store) Error!i64 {
@@ -335,17 +362,8 @@ pub const Store = struct {
         return if (sqlite3_step(stmt) == SQLITE_ROW) sqlite3_column_int64(stmt, 0) else 0;
     }
 
-    fn seedSampleData(self: *Store) Error!void {
-        try self.execSql("BEGIN TRANSACTION;");
-        errdefer self.execSql("ROLLBACK;") catch {};
-
-        const seed_accounts = [_]struct { name: []const u8, kind: []const u8 }{
-            .{ .name = "Checking", .kind = "Bank" },
-            .{ .name = "Savings", .kind = "Bank" },
-            .{ .name = "Credit Card", .kind = "Credit" },
-            .{ .name = "Cash", .kind = "Cash" },
-        };
-        var acc_ids: [seed_accounts.len]i64 = undefined;
+    /// Inserts the fixed sample accounts and categories, returning their new row ids.
+    fn insertSeedAccountsAndCategories(self: *Store, acc_ids: *[seed_accounts.len]i64, cat_ids: *[seed_cats.len]i64) Error!void {
         for (seed_accounts, 0..) |a, idx| {
             const s = try self.prepare("INSERT INTO accounts(name, kind) VALUES(?1, ?2)");
             defer _ = sqlite3_finalize(s);
@@ -357,20 +375,6 @@ pub const Store = struct {
             }
             acc_ids[idx] = sqlite3_last_insert_rowid(self.db.?);
         }
-
-        const seed_cats = [_]struct { name: []const u8, income: i64, budget: i64 }{
-            .{ .name = "Salary", .income = 1, .budget = 0 },
-            .{ .name = "Freelance", .income = 1, .budget = 0 },
-            .{ .name = "Housing", .income = 0, .budget = 1600_00 },
-            .{ .name = "Groceries", .income = 0, .budget = 550_00 },
-            .{ .name = "Dining", .income = 0, .budget = 250_00 },
-            .{ .name = "Utilities", .income = 0, .budget = 220_00 },
-            .{ .name = "Transport", .income = 0, .budget = 180_00 },
-            .{ .name = "Entertainment", .income = 0, .budget = 150_00 },
-            .{ .name = "Health", .income = 0, .budget = 120_00 },
-            .{ .name = "Subscriptions", .income = 0, .budget = 90_00 },
-        };
-        var cat_ids: [seed_cats.len]i64 = undefined;
         for (seed_cats, 0..) |c, idx| {
             const s = try self.prepare("INSERT INTO categories(name, is_income, monthly_budget_cents) VALUES(?1, ?2, ?3)");
             defer _ = sqlite3_finalize(s);
@@ -383,6 +387,15 @@ pub const Store = struct {
             }
             cat_ids[idx] = sqlite3_last_insert_rowid(self.db.?);
         }
+    }
+
+    fn seedSampleData(self: *Store) Error!void {
+        try self.execSql("BEGIN TRANSACTION;");
+        errdefer self.execSql("ROLLBACK;") catch {};
+
+        var acc_ids: [seed_accounts.len]i64 = undefined;
+        var cat_ids: [seed_cats.len]i64 = undefined;
+        try self.insertSeedAccountsAndCategories(&acc_ids, &cat_ids);
 
         // Seed 3 months of realistic transactions (Oct, Nov, Dec 2026).
         const TxSeed = struct {
@@ -459,6 +472,120 @@ pub const Store = struct {
         try self.execSql("COMMIT;");
     }
 
+    /// Fills the (empty) database with the sample accounts and categories plus `opts.rows`
+    /// generated transactions, for testing the UI at scale. Values are deterministic for a
+    /// given `opts.seed`; rows are inserted in date order, so ids follow the dates. Run it
+    /// on a fresh file (`createNew(path, false)`); the in-memory caches are left empty, so
+    /// call `reload` afterwards if this store is used further.
+    pub fn generateBulk(self: *Store, opts: BulkOptions) Error!void {
+        if (try self.countAccounts() != 0) {
+            self.setErr("generateBulk needs an empty database");
+            return Error.InvalidInput;
+        }
+        self.freeCaches();
+
+        // Indexes are built once at the end, which is much faster than keeping them up to
+        // date row by row; durability does not matter for a file built from scratch.
+        try self.execSql(
+            \\PRAGMA synchronous = OFF;
+            \\DROP INDEX IF EXISTS idx_tx_date;
+            \\DROP INDEX IF EXISTS idx_tx_account;
+            \\DROP INDEX IF EXISTS idx_tx_category;
+            \\BEGIN TRANSACTION;
+        );
+        errdefer self.execSql("ROLLBACK;") catch {};
+
+        var acc_ids: [seed_accounts.len]i64 = undefined;
+        var cat_ids: [seed_cats.len]i64 = undefined;
+        try self.insertSeedAccountsAndCategories(&acc_ids, &cat_ids);
+
+        const stmt = try self.prepare(
+            "INSERT INTO transactions(tx_date, tx_time, account_id, category_id, payee, amount_cents, cleared, notes) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        );
+        defer _ = sqlite3_finalize(stmt);
+
+        var prng = std.Random.DefaultPrng.init(opts.seed);
+        const rnd = prng.random();
+
+        const days: u64 = if (opts.days > 0) opts.days else std.math.clamp(opts.rows / 25, 90, 20 * 365);
+        const start = opts.end_date.addDays(-@as(i64, @intCast(days - 1)));
+        var total_weight: u32 = 0;
+        for (bulk_profiles) |p| total_weight += p.weight;
+
+        var minutes: std.ArrayList(u16) = .empty;
+        defer minutes.deinit(self.gpa);
+        var cats: std.ArrayList(u8) = .empty;
+        defer cats.deinit(self.gpa);
+
+        var done: u64 = 0;
+        var day: u64 = 0;
+        while (day < days) : (day += 1) {
+            // Spread the rows evenly over the days, then put each day's rows in time order.
+            const count: usize = @intCast(opts.rows * (day + 1) / days - opts.rows * day / days);
+            if (count == 0) continue;
+            const date = start.addDays(@intCast(day));
+            var dbuf: [16]u8 = undefined;
+            const dstr = date.iso(&dbuf);
+            const recent = days - day <= 10; // the last ten days are partly uncleared
+
+            try cats.resize(self.gpa, count);
+            try minutes.resize(self.gpa, count);
+            for (cats.items, minutes.items) |*c, *m| {
+                c.* = pickProfile(rnd, total_weight);
+                const p = bulk_profiles[c.*];
+                const hour: u16 = rnd.intRangeAtMost(u8, p.hours[0], p.hours[1]);
+                m.* = hour * 60 + rnd.uintLessThan(u16, 60);
+            }
+            // Sort (minute, category) pairs together by packing them into one key.
+            const keys = minutes.items;
+            for (keys, cats.items) |*k, c| k.* = k.* * 16 + c;
+            std.mem.sortUnstable(u16, keys, {}, std.sort.asc(u16));
+
+            for (keys) |key| {
+                const p = bulk_profiles[key % 16];
+                const minute = key / 16;
+                var tbuf: [8]u8 = undefined;
+                const tstr = std.fmt.bufPrint(&tbuf, "{d:0>2}:{d:0>2}", .{ minute / 60, minute % 60 }) catch "00:00";
+
+                var pbuf: [64]u8 = undefined;
+                const base = p.payees[rnd.uintLessThan(usize, p.payees.len)];
+                const payee = if (p.branches and rnd.uintLessThan(u8, 100) < 45)
+                    std.fmt.bufPrint(&pbuf, "{s} #{d:0>4}", .{ base, rnd.intRangeAtMost(u16, 1, 2400) }) catch base
+                else
+                    base;
+                const notes = if (rnd.uintLessThan(u8, 100) < 15) "" else p.notes[rnd.uintLessThan(usize, p.notes.len)];
+
+                // Skewed towards the low end of the range, like real spending.
+                const f = rnd.float(f64);
+                const span: f64 = @floatFromInt(p.cents[1] - p.cents[0]);
+                const magnitude = p.cents[0] + @as(i64, @intFromFloat(span * f * f));
+                const amount = if (seed_cats[p.cat].income != 0) magnitude else -magnitude;
+                const account = acc_ids[p.accounts[rnd.uintLessThan(usize, p.accounts.len)]];
+                const cleared: i64 = if (recent) @intFromBool(rnd.boolean()) else @intFromBool(rnd.uintLessThan(u8, 100) < 98);
+
+                _ = sqlite3_reset(stmt);
+                try self.bindText(stmt, 1, dstr);
+                try self.bindText(stmt, 2, tstr);
+                try self.bindInt(stmt, 3, account);
+                try self.bindInt(stmt, 4, cat_ids[p.cat]);
+                try self.bindText(stmt, 5, payee);
+                try self.bindInt(stmt, 6, amount);
+                try self.bindInt(stmt, 7, cleared);
+                try self.bindText(stmt, 8, notes);
+                if (sqlite3_step(stmt) != SQLITE_DONE) {
+                    self.captureDbErr();
+                    return Error.SqliteStepFailed;
+                }
+                done += 1;
+                if (opts.progress) |cb| if (done % 100_000 == 0) cb(done, opts.rows);
+            }
+        }
+
+        try self.execSql("COMMIT;");
+        try self.execSql(schema_sql); // recreates the indexes
+        self.execSql("PRAGMA wal_checkpoint(TRUNCATE);") catch {};
+    }
+
     fn queryDataVersion(self: *Store) ?i64 {
         const stmt = self.prepare("PRAGMA data_version;") catch return null;
         defer _ = sqlite3_finalize(stmt);
@@ -480,19 +607,29 @@ pub const Store = struct {
 
     // ------------------------------------------------------------ queries
 
-    /// Refreshes accounts (with live balances), categories (with spend/income totals),
-    /// filtered transactions, and summary aggregates from SQLite.
-    pub fn reload(self: *Store, filter: Filter) Error!void {
+    /// Loads only the account and category lists, without balances, totals or rows: what
+    /// a UI needs to build its pickers before its first `reload`.
+    fn loadLookupsOnly(self: *Store) Error!void {
         self.freeCaches();
+        self.summary = .{};
+        try self.loadLookups(.{}, false);
+        self.syncDataVersion();
+    }
 
+    /// Fills `accounts` and `categories` (and their name lists). With `totals`, also their
+    /// balances and the category totals for the filter's date range (or the latest month).
+    fn loadLookups(self: *Store, filter: Filter, totals: bool) Error!void {
+        const arena = self.arena.allocator();
         // 1. Accounts with live SQL balance sums.
         {
-            const stmt = try self.prepare(
+            const stmt = try self.prepare(if (totals)
                 \\SELECT a.id, a.name, a.kind, COALESCE(SUM(t.amount_cents), 0)
                 \\FROM accounts a
                 \\LEFT JOIN transactions t ON t.account_id = a.id
                 \\GROUP BY a.id
                 \\ORDER BY a.id ASC
+            else
+                \\SELECT id, name, kind, 0 FROM accounts ORDER BY id ASC
             );
             defer _ = sqlite3_finalize(stmt);
             while (true) {
@@ -502,10 +639,8 @@ pub const Store = struct {
                     self.captureDbErr();
                     return Error.SqliteStepFailed;
                 }
-                const name = try self.gpa.dupe(u8, colText(stmt, 1));
-                errdefer self.gpa.free(name);
-                const kind = try self.gpa.dupe(u8, colText(stmt, 2));
-                errdefer self.gpa.free(kind);
+                const name = try arena.dupe(u8, colText(stmt, 1));
+                const kind = try arena.dupe(u8, colText(stmt, 2));
                 try self.accounts.append(self.gpa, .{
                     .id = sqlite3_column_int64(stmt, 0),
                     .name = name,
@@ -520,10 +655,14 @@ pub const Store = struct {
         {
             var from_buf: [16]u8 = undefined;
             var to_buf: [16]u8 = undefined;
-            const has_range = filter.date_from != null or filter.date_to != null;
+            const has_range = totals and (filter.date_from != null or filter.date_to != null);
             const from_s: []const u8 = if (filter.date_from) |d| d.iso(&from_buf) else "0000-01-01";
             const to_s: []const u8 = if (filter.date_to) |d| d.iso(&to_buf) else "9999-12-31";
-            const sql = if (has_range)
+            const sql = if (!totals)
+                \\SELECT id, name, is_income, monthly_budget_cents, 0
+                \\FROM categories
+                \\ORDER BY is_income DESC, name ASC
+            else if (has_range)
                 \\SELECT c.id, c.name, c.is_income, c.monthly_budget_cents,
                 \\       COALESCE(SUM(CASE WHEN t.tx_date >= ?1 AND t.tx_date <= ?2 THEN ABS(t.amount_cents) ELSE 0 END), 0)
                 \\FROM categories c
@@ -551,8 +690,7 @@ pub const Store = struct {
                     self.captureDbErr();
                     return Error.SqliteStepFailed;
                 }
-                const name = try self.gpa.dupe(u8, colText(stmt, 1));
-                errdefer self.gpa.free(name);
+                const name = try arena.dupe(u8, colText(stmt, 1));
                 try self.categories.append(self.gpa, .{
                     .id = sqlite3_column_int64(stmt, 0),
                     .name = name,
@@ -563,6 +701,14 @@ pub const Store = struct {
             }
             for (self.categories.items) |c| try self.category_names.append(self.gpa, c.name);
         }
+    }
+
+    /// Refreshes accounts (with live balances), categories (with spend/income totals),
+    /// filtered transactions, and summary aggregates from SQLite.
+    pub fn reload(self: *Store, filter: Filter) Error!void {
+        self.freeCaches();
+        const arena = self.arena.allocator();
+        try self.loadLookups(filter, true);
 
         // 3. Build shared WHERE clause for filtered transactions and summary.
         var where: std.ArrayList(u8) = .empty;
@@ -601,9 +747,9 @@ pub const Store = struct {
             var sql: std.ArrayList(u8) = .empty;
             defer sql.deinit(self.gpa);
             try sql.appendSlice(self.gpa,
-                \\SELECT t.id, t.tx_date, t.tx_time, t.account_id, a.name,
-                \\       t.category_id, c.name, c.is_income, t.payee,
-                \\       t.amount_cents, t.cleared, t.notes
+                \\SELECT t.id, t.tx_date, t.tx_time, t.account_id,
+                \\       t.category_id, c.is_income, t.payee,
+                \\       t.amount_cents, t.cleared
                 \\FROM transactions t
                 \\JOIN accounts a ON a.id = t.account_id
                 \\JOIN categories c ON c.id = t.category_id
@@ -615,6 +761,14 @@ pub const Store = struct {
             defer _ = sqlite3_finalize(stmt);
             try bindFilter(self, stmt, filter, like_buf.items, &from_buf, &to_buf);
 
+            // Rows point at the cached account and category names instead of copying them.
+            var acc_names: std.AutoHashMapUnmanaged(i64, []const u8) = .empty;
+            defer acc_names.deinit(self.gpa);
+            for (self.accounts.items) |a| try acc_names.put(self.gpa, a.id, a.name);
+            var cat_names: std.AutoHashMapUnmanaged(i64, []const u8) = .empty;
+            defer cat_names.deinit(self.gpa);
+            for (self.categories.items) |c| try cat_names.put(self.gpa, c.id, c.name);
+
             while (true) {
                 const rc = sqlite3_step(stmt);
                 if (rc == SQLITE_DONE) break;
@@ -624,28 +778,20 @@ pub const Store = struct {
                 }
                 const d = lt.datetime.parseDate(colText(stmt, 1), .iso, .{ .year = 2026, .month = 1, .day = 1 }) orelse lt.Date{ .year = 2026, .month = 1, .day = 1 };
                 const tm = lt.datetime.parseTime(colText(stmt, 2)) orelse lt.Time{ .hour = 0, .minute = 0 };
-                const acc_name = try self.gpa.dupe(u8, colText(stmt, 4));
-                errdefer self.gpa.free(acc_name);
-                const cat_name = try self.gpa.dupe(u8, colText(stmt, 6));
-                errdefer self.gpa.free(cat_name);
-                const payee = try self.gpa.dupe(u8, colText(stmt, 8));
-                errdefer self.gpa.free(payee);
-                const notes = try self.gpa.dupe(u8, colText(stmt, 11));
-                errdefer self.gpa.free(notes);
-
+                const account_id = sqlite3_column_int64(stmt, 3);
+                const category_id = sqlite3_column_int64(stmt, 4);
                 try self.rows.append(self.gpa, .{
                     .id = sqlite3_column_int64(stmt, 0),
                     .date = d,
                     .time = tm,
-                    .account_id = sqlite3_column_int64(stmt, 3),
-                    .account_name = acc_name,
-                    .category_id = sqlite3_column_int64(stmt, 5),
-                    .category_name = cat_name,
-                    .is_income = sqlite3_column_int64(stmt, 7) != 0,
-                    .payee = payee,
-                    .amount_cents = sqlite3_column_int64(stmt, 9),
-                    .cleared = sqlite3_column_int64(stmt, 10) != 0,
-                    .notes = notes,
+                    .account_id = account_id,
+                    .account_name = acc_names.get(account_id) orelse "",
+                    .category_id = category_id,
+                    .category_name = cat_names.get(category_id) orelse "",
+                    .is_income = sqlite3_column_int64(stmt, 5) != 0,
+                    .payee = try arena.dupe(u8, colText(stmt, 6)),
+                    .amount_cents = sqlite3_column_int64(stmt, 7),
+                    .cleared = sqlite3_column_int64(stmt, 8) != 0,
                 });
             }
         }
@@ -683,6 +829,24 @@ pub const Store = struct {
             }
         }
         self.syncDataVersion();
+    }
+
+    /// Reads one transaction's notes (rows do not carry them). The slice stays valid until
+    /// the next call; "" when the transaction does not exist.
+    pub fn notesFor(self: *Store, id: i64) Error![]const u8 {
+        const stmt = try self.prepare("SELECT notes FROM transactions WHERE id=?1");
+        defer _ = sqlite3_finalize(stmt);
+        try self.bindInt(stmt, 1, id);
+        self.notes_buf.clearRetainingCapacity();
+        switch (sqlite3_step(stmt)) {
+            SQLITE_ROW => try self.notes_buf.appendSlice(self.gpa, colText(stmt, 0)),
+            SQLITE_DONE => {},
+            else => {
+                self.captureDbErr();
+                return Error.SqliteStepFailed;
+            },
+        }
+        return self.notes_buf.items;
     }
 
     // ------------------------------------------------------------ mutations
@@ -817,6 +981,56 @@ pub const Store = struct {
     }
 };
 
+// ---------------------------------------------------------------- bulk data
+
+pub const BulkOptions = struct {
+    rows: u64,
+    /// Seed for the generator: the same seed and options give the same file.
+    seed: u64 = 1,
+    /// Date of the newest transactions; the range runs back from here.
+    end_date: lt.Date = .{ .year = 2026, .month = 12, .day = 9 },
+    /// Days the transactions span; 0 picks about 25 a day, between 90 days and 20 years.
+    days: u32 = 0,
+    /// Called every 100,000 rows.
+    progress: ?*const fn (done: u64, total: u64) void = null,
+};
+
+/// How generated transactions of one category look. Indexes refer to `seed_accounts`
+/// and `seed_cats`.
+const BulkProfile = struct {
+    cat: u8,
+    weight: u8,
+    accounts: []const u8,
+    cents: [2]i64,
+    hours: [2]u8,
+    /// Chains: some payees get a store number, e.g. "FreshMart Market #0412".
+    branches: bool = false,
+    payees: []const []const u8,
+    notes: []const []const u8,
+};
+
+const bulk_profiles = [_]BulkProfile{
+    .{ .cat = 0, .weight = 1, .accounts = &.{0}, .cents = .{ 3200_00, 6400_00 }, .hours = .{ 6, 9 }, .payees = &.{ "Acme Corp Payroll", "Northwind Payroll", "Contoso Ltd Payroll" }, .notes = &.{ "Monthly salary deposit", "Salary", "Bonus included", "Payroll deposit" } },
+    .{ .cat = 1, .weight = 2, .accounts = &.{ 0, 1 }, .cents = .{ 150_00, 2400_00 }, .hours = .{ 8, 18 }, .payees = &.{ "Design Advisory Invoice", "Pixel & Grid Studio", "Brightline Consulting", "Open Source Sponsor", "Workshop Honorarium", "Technical Writing Gig" }, .notes = &.{ "Client UI review", "Invoice paid", "Prototype milestone", "Accessibility audit", "Conference talk" } },
+    .{ .cat = 2, .weight = 2, .accounts = &.{0}, .cents = .{ 85_00, 1650_00 }, .hours = .{ 8, 12 }, .payees = &.{ "Harborview Apartments", "Lakeside Property Mgmt", "HomeFix Hardware", "Ace Plumbing", "Renters Insurance Co" }, .notes = &.{ "Monthly rent", "Repair", "Insurance premium", "Furniture", "Maintenance" } },
+    .{ .cat = 3, .weight = 22, .accounts = &.{ 2, 2, 0, 3 }, .cents = .{ 4_50, 260_00 }, .hours = .{ 8, 21 }, .branches = true, .payees = &.{ "FreshMart Market", "Greenleaf Grocers", "Farmers Co-op", "Valley Foods", "SaveMore Supermarket", "Corner Deli", "Organic Pantry", "Bulk Barn" }, .notes = &.{ "Weekly produce and pantry", "Mid-month groceries", "Household and produce", "Weekend farmers market", "Snacks", "Party supplies", "Quick top-up" } },
+    .{ .cat = 4, .weight = 20, .accounts = &.{ 2, 2, 3 }, .cents = .{ 3_25, 140_00 }, .hours = .{ 7, 22 }, .branches = true, .payees = &.{ "Bistro Verde", "Corner Coffee Roasters", "Noodle House", "Harbor Bakery", "Taco Fiesta", "Sushi Garden", "Pizza Napoli", "The Burger Joint", "Curry Leaf", "Juice Bar" }, .notes = &.{ "Dinner with friends", "Coffee and pastry", "Takeout dinner", "Lunch sandwich", "Team lunch", "Date night", "Breakfast meeting" } },
+    .{ .cat = 5, .weight = 5, .accounts = &.{0}, .cents = .{ 25_00, 240_00 }, .hours = .{ 6, 15 }, .payees = &.{ "Metro Electric & Gas", "FiberNet Broadband", "City Water Dept", "Mobile One Wireless", "Waste Services" }, .notes = &.{ "Auto-pay utility bill", "Home internet", "Water and sewer", "Phone plan", "Quarterly bill" } },
+    .{ .cat = 6, .weight = 15, .accounts = &.{ 2, 0, 3 }, .cents = .{ 2_75, 95_00 }, .hours = .{ 6, 22 }, .branches = true, .payees = &.{ "City Transit Pass", "BlueSky Fuel", "QuickRide Taxi", "Downtown Parking", "Metro Rail", "Bike Share", "AutoCare Service" }, .notes = &.{ "Commuter pass reload", "Fuel fill-up", "Ride home", "Parking", "Oil change", "Airport transfer" } },
+    .{ .cat = 7, .weight = 12, .accounts = &.{ 2, 3 }, .cents = .{ 5_00, 180_00 }, .hours = .{ 10, 23 }, .payees = &.{ "Starlight Cinema", "Indie Bookshop", "Game Haven", "City Museum", "Concert Hall", "Bowling Lanes", "Vinyl Records", "Escape Room Co" }, .notes = &.{ "Two tickets and popcorn", "Technical books", "Board game night", "Exhibition", "Live music", "Birthday outing" } },
+    .{ .cat = 8, .weight = 6, .accounts = &.{ 0, 2 }, .cents = .{ 8_00, 320_00 }, .hours = .{ 8, 19 }, .branches = true, .payees = &.{ "Oakridge Pharmacy", "Wellness Clinic", "Smile Dental", "FitLife Gym", "Vision Center" }, .notes = &.{ "Prescription refill", "Checkup copay", "Dental cleaning", "Gym membership", "Vitamins", "New glasses" } },
+    .{ .cat = 9, .weight = 6, .accounts = &.{2}, .cents = .{ 2_99, 34_99 }, .hours = .{ 0, 23 }, .payees = &.{ "CloudStream & Music", "NewsDaily Digital", "CodeHost Pro", "PhotoCloud Storage", "Podcast Plus", "Language App" }, .notes = &.{ "Streaming bundle", "Monthly subscription", "Annual plan", "Cloud storage", "Renewal" } },
+};
+
+fn pickProfile(rnd: std.Random, total_weight: u32) u8 {
+    var r = rnd.uintLessThan(u32, total_weight);
+    for (bulk_profiles, 0..) |p, i| {
+        if (r < p.weight) return @intCast(i);
+        r -= p.weight;
+    }
+    return bulk_profiles.len - 1;
+}
+
 /// Formats exact integer cents as currency with thousands separators, e.g. "-$1,234.50" or "$42.00".
 pub fn formatMoney(buf: []u8, cents: i64) []const u8 {
     const neg = cents < 0;
@@ -858,6 +1072,10 @@ test "sqlite store: open, seed, CRUD, filter, aggregates, budgets, errors" {
     defer st.deinit();
 
     try st.open(":memory:", true);
+    // open loads the lists but no rows.
+    try testing.expect(st.accounts.items.len == 4);
+    try testing.expectEqual(@as(usize, 0), st.rows.items.len);
+    try st.reload(.{});
     try testing.expect(st.accounts.items.len == 4);
     try testing.expect(st.categories.items.len == 10);
     try testing.expect(st.rows.items.len > 30);
@@ -907,6 +1125,12 @@ test "sqlite store: open, seed, CRUD, filter, aggregates, budgets, errors" {
     try testing.expectEqual(@as(usize, 1), st.rows.items.len);
     try testing.expectEqual(@as(i64, -4100), st.rows.items[0].amount_cents);
     try testing.expect(st.rows.items[0].cleared);
+    try testing.expectEqualStrings("Checking", st.rows.items[0].account_name);
+    try testing.expectEqualStrings("Dining", st.rows.items[0].category_name);
+    try testing.expectEqualStrings("Updated tip", try st.notesFor(new_id));
+    // Notes are still searchable even though rows do not carry them.
+    try st.reload(.{ .query = "Updated tip" });
+    try testing.expectEqual(@as(usize, 1), st.rows.items.len);
 
     // Duplicate creates an uncleared copy; Delete removes both.
     const dup_id = try st.duplicateTransaction(new_id);
@@ -971,6 +1195,8 @@ test "sqlite store: PRAGMA data_version detects commits from another connection"
 
     try a.open(db_path, true);
     try b.open(db_path, false);
+    try a.reload(.{});
+    try b.reload(.{});
     try testing.expect(!a.hasExternalChange());
     try testing.expect(!b.hasExternalChange());
 
@@ -995,4 +1221,31 @@ test "sqlite store: PRAGMA data_version detects commits from another connection"
     try b.reload(.{});
     try testing.expect(!b.hasExternalChange());
     try testing.expect(b.rowIndexById(inserted) != null);
+}
+
+test "sqlite store: generateBulk writes deterministic, date-ordered rows" {
+    var sums: [2]i64 = undefined;
+    for (&sums) |*sum| {
+        var st = Store.init(testing.allocator);
+        defer st.deinit();
+        try st.open(":memory:", false);
+        try st.generateBulk(.{ .rows = 5000, .seed = 7, .days = 30 });
+        try st.reload(.{});
+        try testing.expectEqual(@as(usize, 4), st.accounts.items.len);
+        try testing.expectEqual(@as(usize, 10), st.categories.items.len);
+        try testing.expectEqual(@as(usize, 5000), st.rows.items.len);
+        // Newest first, ending on the default end date and spanning exactly 30 days.
+        const newest = st.rows.items[0];
+        const oldest = st.rows.items[st.rows.items.len - 1];
+        try testing.expect(newest.date.eql(.{ .year = 2026, .month = 12, .day = 9 }));
+        try testing.expect(oldest.date.eql(.{ .year = 2026, .month = 11, .day = 10 }));
+        // Ids follow the dates.
+        try testing.expect(newest.id > oldest.id);
+        try testing.expect(st.summary.uncleared_count > 0);
+        try testing.expect(st.summary.income_cents > 0 and st.summary.expense_cents > 0);
+        sum.* = st.summary.net_cents;
+        // Refuses a database that already has data.
+        try testing.expectError(Error.InvalidInput, st.generateBulk(.{ .rows = 10 }));
+    }
+    try testing.expectEqual(sums[0], sums[1]);
 }

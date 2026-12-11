@@ -219,7 +219,7 @@ const App = struct {
             self.insp_category.setSelected(self.store.categoryIndex(r.category_id));
             self.insp_amount.setValue(@as(f64, @floatFromInt(r.amount_cents)) / 100.0);
             self.insp_cleared.setChecked(r.cleared);
-            self.insp_notes.setText(r.notes) catch {};
+            self.insp_notes.setText(self.store.notesFor(r.id) catch "") catch {};
         } else {
             self.editing_id = null;
             self.insp_payee.setText("") catch {};
@@ -331,9 +331,9 @@ const App = struct {
 
     fn setGroupByIndex(self: *App, idx: usize) void {
         self.grid.setGroupBy(switch (idx) {
-            1 => @intFromEnum(ledger.Field.category),
-            2 => @intFromEnum(ledger.Field.account),
-            3 => @intFromEnum(ledger.Field.cleared),
+            1 => @backingInt(ledger.Field.category),
+            2 => @backingInt(ledger.Field.account),
+            3 => @backingInt(ledger.Field.cleared),
             else => null,
         });
         if (self.group_combo.selectedIndex() != idx) self.group_combo.setSelected(idx);

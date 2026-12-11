@@ -367,7 +367,7 @@ const App = struct {
         const notes = lt.TextBox.create(gpa, .{
             .multiline = true,
             .rows = 4,
-            .text = if (existing) |r| r.notes else "",
+            .text = if (existing) |r| self.store.notesFor(r.id) catch "" else "",
             .placeholder = "Optional notes...",
         }) catch return;
 
@@ -487,9 +487,9 @@ const App = struct {
 
     fn setGroupByIndex(self: *App, idx: usize) void {
         self.grid.setGroupBy(switch (idx) {
-            1 => @intFromEnum(ledger.Field.category),
-            2 => @intFromEnum(ledger.Field.account),
-            3 => @intFromEnum(ledger.Field.cleared),
+            1 => @backingInt(ledger.Field.category),
+            2 => @backingInt(ledger.Field.account),
+            3 => @backingInt(ledger.Field.cleared),
             else => null,
         });
         if (self.group_combo.selectedIndex() != idx) self.group_combo.setSelected(idx);

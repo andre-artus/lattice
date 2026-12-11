@@ -236,10 +236,37 @@ zig build run-gallery   # milestone 4: every standard control, menus, dialogs
 zig build run-grid_million  # milestones 5-6: DataGrid over a million rows, editable
 zig build run-tiles     # TileView: 10,000 tiles rendered on a worker thread
 zig build run-svg_gallery -- FOLDER  # lattice_svg: SVG thumbnails and a zoomable SVG view
+zig build run-ledger_inspector -- [DB]  # SQLite ledger: DataGrid + inspector (default ledger.db)
+zig build run-ledger_tree -- [DB]       # SQLite ledger: tree navigation layout
+zig build gen-ledger -- 100k            # write ledger-100k.db, a large ledger for the above
 zig build bench         # milestone 7: grid sort, group and paint timings (ReleaseFast)
 zig build docs          # API reference into zig-out/docs
 zig build -Dbackend=headless
 ```
+
+### Large ledger data sets
+
+The SQLite ledger examples seed a small sample (about 50 transactions) into `ledger.db`. To
+check scrolling, filtering, sorting and grouping at scale, generate a bigger database and
+pass its path to an example (or open it with File › Open Database):
+
+```powershell
+zig build gen-ledger -- 100k                      # writes ledger-100k.db in the current folder
+zig build gen-ledger -- 1m --seed 7 --out big.db  # k and m suffixes; any row count works
+zig build run-ledger_inspector -- ledger-100k.db
+zig build run-ledger_tree -- big.db
+```
+
+The rows look like the sample data: the same accounts, categories and budgets, with varied
+payees (chains get store numbers), notes, amounts, times and cleared flags, in date order
+ending 2026-12-09. They span about 25 rows a day (90 days to 20 years; `--days N` to
+choose). The same row count, seed and span always give the same data. The output file is
+replaced if it exists. The generator always builds ReleaseFast and writes 1M rows (about
+110 MB) in a few seconds; `zig-out/bin/ledger_gen.exe --help` lists the options.
+
+The examples load every matching row into memory on open and on each filter change, so at
+100k rows and up a Debug build is slow to start; use `-Doptimize=ReleaseFast` to judge
+responsiveness.
 
 As a dependency:
 
@@ -274,5 +301,7 @@ src/controls/datagrid/       source.zig (DataSource, formatting, parsing), view.
                              grouping), selection.zig, tsv.zig, grid.zig
 examples/counter.zig, hello.zig, widgets.zig, inputs.zig, gallery.zig, grid_million.zig, tiles.zig,
                              svg_gallery.zig
+examples/ledger/            SQLite store and shared UI for ledger_inspector.zig, ledger_tree.zig;
+                             ledger_gen.zig writes large ledgers (zig build gen-ledger)
 bench/bench.zig             timings for the grid's sort, group and paint (zig build bench)
 ```

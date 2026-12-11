@@ -50,25 +50,8 @@ pub fn build(b: *std.Build) void {
     } else null;
 
     const sqlite_opt = b.option(bool, "sqlite", "Build the SQLite ledger examples and store tests") orelse b.isRoot();
-    const ledger_mod: ?*std.Build.Module = if (sqlite_opt) blk: {
-        const sqlite_dep = b.lazyDependency("sqlite", .{}) orelse break :blk null;
-        const mod = b.createModule(.{
-            .root_source_file = b.path("examples/ledger/root.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-            .imports = &.{.{ .name = "lattice", .module = lattice }},
-        });
-        mod.addIncludePath(sqlite_dep.path("sqlite-amalgamation-3550000"));
-        mod.addCSourceFile(.{
-            .file = sqlite_dep.path("sqlite-amalgamation-3550000/sqlite3.c"),
-            .flags = &.{
-                "-DSQLITE_THREADSAFE=1",
-                "-DSQLITE_OMIT_DEPRECATED",
-            },
-        });
-        break :blk mod;
-    } else null;
+    const sqlite_dep: ?*std.Build.Dependency = if (sqlite_opt) b.lazyDependency("sqlite", .{}) else null;
+    const ledger_mod: ?*std.Build.Module = if (sqlite_dep) |dep| addLedger(b, dep, lattice, target, optimize) else null;
 
     // ------------------------------------------------------------ examples
     inline for (examples) |name| {
@@ -131,6 +114,28 @@ pub fn build(b: *std.Build) void {
         b.step("run-" ++ name, "Run the " ++ name ++ " example").dependOn(&run.step);
     };
 
+    // Large ledger databases for testing the examples at scale, e.g.
+    // `zig build gen-ledger -- 100k` writes ledger-100k.db. Always ReleaseFast: SQLite
+    // built for Debug inserts a million rows several times slower.
+    if (sqlite_dep) |dep| {
+        const fast_lattice = addLattice(b, "lattice-gen", target, .fast, .headless, false);
+        const exe = b.addExecutable(.{
+            .name = "ledger_gen",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("examples/ledger_gen.zig"),
+                .target = target,
+                .optimize = .fast,
+                .imports = &.{.{ .name = "ledger", .module = addLedger(b, dep, fast_lattice, target, .fast) }},
+            }),
+        });
+        const install = b.addInstallArtifact(exe, .{});
+        b.getInstallStep().dependOn(&install.step);
+        const run = b.addRunArtifact(exe);
+        run.step.dependOn(&install.step);
+        run.addPassthruArgs();
+        b.step("gen-ledger", "Write a large ledger database: zig build gen-ledger -- 100k").dependOn(&run.step);
+    }
+
     // ------------------------------------------------------------ API reference
     // `zig build docs` writes the generated reference to zig-out/docs (open index.html
     // through a local web server, e.g. `python -m http.server -d zig-out/docs`).
@@ -183,6 +188,31 @@ fn resolve(opt: Backend, os: std.Target.Os.Tag) Backend {
         .windows => .win32,
         else => .headless, // until the macOS and Linux backends exist
     };
+}
+
+fn addLedger(
+    b: *std.Build,
+    sqlite_dep: *std.Build.Dependency,
+    lattice: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    const mod = b.createModule(.{
+        .root_source_file = b.path("examples/ledger/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "lattice", .module = lattice }},
+    });
+    mod.addIncludePath(sqlite_dep.path("sqlite-amalgamation-3550000"));
+    mod.addCSourceFile(.{
+        .file = sqlite_dep.path("sqlite-amalgamation-3550000/sqlite3.c"),
+        .flags = &.{
+            "-DSQLITE_THREADSAFE=1",
+            "-DSQLITE_OMIT_DEPRECATED",
+        },
+    });
+    return mod;
 }
 
 fn addLattice(

@@ -20,7 +20,7 @@ pub const GridSource = struct {
     pub fn cell(self: *GridSource, row: usize, field: usize, _: []u8) lt.CellValue {
         if (row >= self.store.rows.items.len) return .none;
         const r = &self.store.rows.items[row];
-        return switch (@as(Field, @enumFromInt(field))) {
+        return switch (@as(Field, @fromBackingInt(@intCast(field)))) {
             .date => .{ .date = r.date },
             .time => .{ .time = r.time },
             .payee => .{ .text = r.payee },
@@ -42,9 +42,13 @@ pub const GridSource = struct {
             .payee = r.payee,
             .amount_cents = r.amount_cents,
             .cleared = r.cleared,
-            .notes = r.notes,
+            // Rows do not carry notes; read them so the UPDATE keeps them.
+            .notes = self.store.notesFor(r.id) catch {
+                self.on_error.call(self.store.lastError());
+                return false;
+            },
         };
-        switch (@as(Field, @enumFromInt(field))) {
+        switch (@as(Field, @fromBackingInt(@intCast(field)))) {
             .date => in.date = if (value == .date) value.date else return false,
             .time => in.time = if (value == .time) value.time else return false,
             .payee => {
@@ -83,22 +87,22 @@ pub const GridSource = struct {
 
 pub fn makeColumns(store: *const db.Store) [7]lt.Column {
     return .{
-        .{ .title = "Date", .field = @intFromEnum(Field.date), .width = 112, .editor = .date },
-        .{ .title = "Time", .field = @intFromEnum(Field.time), .width = 76, .time_step = 5 },
-        .{ .title = "Payee", .field = @intFromEnum(Field.payee), .width = 210 },
-        .{ .title = "Category", .field = @intFromEnum(Field.category), .width = 128, .editor = .choice, .choices = store.category_names.items },
-        .{ .title = "Account", .field = @intFromEnum(Field.account), .width = 116, .editor = .choice, .choices = store.account_names.items },
-        .{ .title = "Amount", .field = @intFromEnum(Field.amount), .width = 110, .format = .{ .decimals = 2, .grouping = true } },
-        .{ .title = "Cleared", .field = @intFromEnum(Field.cleared), .width = 72 },
+        .{ .title = "Date", .field = @backingInt(Field.date), .width = 112, .editor = .date },
+        .{ .title = "Time", .field = @backingInt(Field.time), .width = 76, .time_step = 5 },
+        .{ .title = "Payee", .field = @backingInt(Field.payee), .width = 210 },
+        .{ .title = "Category", .field = @backingInt(Field.category), .width = 128, .editor = .choice, .choices = store.category_names.items },
+        .{ .title = "Account", .field = @backingInt(Field.account), .width = 116, .editor = .choice, .choices = store.account_names.items },
+        .{ .title = "Amount", .field = @backingInt(Field.amount), .width = 110, .format = .{ .decimals = 2, .grouping = true } },
+        .{ .title = "Cleared", .field = @backingInt(Field.cleared), .width = 72 },
     };
 }
 
 /// Refreshes the choice slices on the Category and Account grid columns after `store.reload`.
 pub fn syncGridChoices(grid: *lt.DataGrid, store: *const db.Store) void {
-    if (grid.columnOfField(@intFromEnum(Field.category))) |ci| {
+    if (grid.columnOfField(@backingInt(Field.category))) |ci| {
         grid.column(ci).choices = store.category_names.items;
     }
-    if (grid.columnOfField(@intFromEnum(Field.account))) |ci| {
+    if (grid.columnOfField(@backingInt(Field.account))) |ci| {
         grid.column(ci).choices = store.account_names.items;
     }
 }

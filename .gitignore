@@ -4,3 +4,6 @@ zig-pkg/
 ledger.db
 ledger.db-wal
 ledger.db-shm
+ledger-*.db
+ledger-*.db-wal
+ledger-*.db-shm
