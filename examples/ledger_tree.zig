@@ -100,6 +100,8 @@ const App = struct {
     watcher: *ledger.DbWatcher = undefined,
     /// Reloads shortly after typing in the search box stops, not on every keystroke.
     search_delay: *ledger.Debounce = undefined,
+    /// Runs filter and search reloads in the background (edits reload synchronously).
+    loader: *ledger.RowLoader = undefined,
 
     // Status bar
     status_left: *lt.Label = undefined,
@@ -283,12 +285,37 @@ const App = struct {
         return null;
     }
 
+    /// Reloads now, on the UI thread: after edits, opening a file, or an external change.
     fn reloadAll(self: *App, keep_id: ?i64) void {
-        self.search_delay.cancel(); // this reload already uses the current search text
+        // This reload already uses the current filter and search text.
+        self.search_delay.cancel();
+        self.loader.cancel();
         self.store.reload(self.currentFilter()) catch {
             self.showError(self.store.lastError());
             return;
         };
+        self.afterReload(keep_id);
+    }
+
+    /// Reloads for a filter, scope or search change, in the background where the database
+    /// allows it; the grid keeps its rows until the new ones arrive.
+    fn requestReload(self: *App) void {
+        if (!ledger.RowLoader.canLoad(self.store.path)) return self.reloadAll(if (self.selectedTx()) |t| t.id else null);
+        self.search_delay.cancel();
+        self.loader.request(self.store.path, self.currentFilter()) catch
+            return self.reloadAll(if (self.selectedTx()) |t| t.id else null);
+        self.setStatus("Searching...", .{});
+    }
+
+    /// The background rows are ready (UI thread).
+    fn onRowsReady(self: *App) void {
+        const keep = if (self.selectedTx()) |t| t.id else null;
+        const took = self.loader.take(&self.store) catch return self.showError(self.loader.lastError());
+        if (took) self.afterReload(keep);
+    }
+
+    /// Brings the grid, tree, header and totals up to date with freshly loaded rows.
+    fn afterReload(self: *App, keep_id: ?i64) void {
         ledger.syncGridChoices(self.grid, &self.store);
         self.grid.dataChanged();
 
@@ -451,7 +478,7 @@ const App = struct {
             .all;
         if (std.meta.eql(next_scope, self.scope)) return;
         self.scope = next_scope;
-        self.reloadAll(null);
+        self.requestReload();
     }
 
     fn onGridMutated(self: *App, tx_id: i64) void {
@@ -469,13 +496,13 @@ const App = struct {
         self.search_delay.trigger();
     }
     fn onSearchSettled(self: *App, _: void) void {
-        self.reloadAll(if (self.selectedTx()) |t| t.id else null);
+        self.requestReload();
     }
     fn onFilterDate(self: *App, _: *lt.DatePicker) void {
-        self.reloadAll(if (self.selectedTx()) |t| t.id else null);
+        self.requestReload();
     }
     fn onFilterCheck(self: *App, _: *lt.CheckBox) void {
-        self.reloadAll(if (self.selectedTx()) |t| t.id else null);
+        self.requestReload();
     }
 
     fn onClearFilters(self: *App, _: *lt.Button) void {
@@ -484,7 +511,7 @@ const App = struct {
         self.filter_from.setDate(null);
         self.filter_to.setDate(null);
         self.filter_uncleared.setChecked(false);
-        self.reloadAll(null);
+        self.requestReload();
     }
 
     fn onGroupCombo(self: *App, cb: *lt.ComboBox) void {
@@ -789,7 +816,7 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
 }
 
 /// How long the search box waits after the last keystroke before querying SQLite.
-const search_delay_ms: u32 = 250;
+const search_delay_ms: u32 = 150;
 
 pub fn main(init: std.process.Init) !void {
     var dbg: std.heap.DebugAllocator(.{}) = .init;
@@ -806,6 +833,9 @@ pub fn main(init: std.process.Init) !void {
         .store = ledger.Store.init(gpa),
     };
     defer app.store.deinit();
+    // Filter and search reloads run on this worker; destroyed before the store (defer order).
+    app.loader = try ledger.RowLoader.create(gpa, init.io, &platform, .of(App, &app, App.onRowsReady));
+    defer app.loader.destroy();
     app.source = .{
         .store = &app.store,
         .on_mutated = .of(App, &app, App.onGridMutated),

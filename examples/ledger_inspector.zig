@@ -36,6 +36,8 @@ const App = struct {
     watcher: *ledger.DbWatcher = undefined,
     /// Reloads shortly after typing in the search box stops, not on every keystroke.
     search_delay: *ledger.Debounce = undefined,
+    /// Runs filter and search reloads in the background (edits reload synchronously).
+    loader: *ledger.RowLoader = undefined,
 
     // Side Inspector controls
     insp_heading: *lt.Label = undefined,
@@ -237,13 +239,37 @@ const App = struct {
         self.updateInspectorButtons();
     }
 
+    /// Reloads now, on the UI thread: after edits, opening a file, or an external change.
     fn reloadAndSync(self: *App, keep_id: ?i64) void {
-        self.search_delay.cancel(); // this reload already uses the current search text
-        const flt = self.currentFilter();
-        self.store.reload(flt) catch {
+        // This reload already uses the current filter and search text.
+        self.search_delay.cancel();
+        self.loader.cancel();
+        self.store.reload(self.currentFilter()) catch {
             self.showError(self.store.lastError());
             return;
         };
+        self.afterReload(keep_id);
+    }
+
+    /// Reloads for a filter or search change, in the background where the database
+    /// allows it; the grid keeps its rows until the new ones arrive.
+    fn requestReload(self: *App) void {
+        if (!ledger.RowLoader.canLoad(self.store.path)) return self.reloadAndSync(if (self.selectedTx()) |t| t.id else null);
+        self.search_delay.cancel();
+        self.loader.request(self.store.path, self.currentFilter()) catch
+            return self.reloadAndSync(if (self.selectedTx()) |t| t.id else null);
+        self.setStatus("Searching...", .{});
+    }
+
+    /// The background rows are ready (UI thread).
+    fn onRowsReady(self: *App) void {
+        const keep = if (self.selectedTx()) |t| t.id else null;
+        const took = self.loader.take(&self.store) catch return self.showError(self.loader.lastError());
+        if (took) self.afterReload(keep);
+    }
+
+    /// Brings the grid, inspector, combos and totals up to date with freshly loaded rows.
+    fn afterReload(self: *App, keep_id: ?i64) void {
         ledger.syncGridChoices(self.grid, &self.store);
         self.grid.dataChanged();
 
@@ -299,8 +325,7 @@ const App = struct {
 
     fn onFilterChanged(self: *App) void {
         if (self.rebuilding_combos) return;
-        const keep = if (self.selectedTx()) |t| t.id else null;
-        self.reloadAndSync(keep);
+        self.requestReload();
     }
 
     fn onSearchChange(self: *App, _: *lt.TextBox) void {
@@ -329,7 +354,7 @@ const App = struct {
         self.filter_to.setDate(null);
         self.filter_uncleared.setChecked(false);
         self.rebuilding_combos = false;
-        self.reloadAndSync(null);
+        self.requestReload();
     }
 
     fn onGroupCombo(self: *App, cb: *lt.ComboBox) void {
@@ -798,7 +823,7 @@ fn build(gpa: std.mem.Allocator, app: *App) !*lt.Widget {
 }
 
 /// How long the search box waits after the last keystroke before querying SQLite.
-const search_delay_ms: u32 = 250;
+const search_delay_ms: u32 = 150;
 
 pub fn main(init: std.process.Init) !void {
     var dbg: std.heap.DebugAllocator(.{}) = .init;
@@ -815,6 +840,9 @@ pub fn main(init: std.process.Init) !void {
         .store = ledger.Store.init(gpa),
     };
     defer app.store.deinit();
+    // Filter and search reloads run on this worker; destroyed before the store (defer order).
+    app.loader = try ledger.RowLoader.create(gpa, init.io, &platform, .of(App, &app, App.onRowsReady));
+    defer app.loader.destroy();
     app.source = .{
         .store = &app.store,
         .on_mutated = .of(App, &app, App.onGridMutated),

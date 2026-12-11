@@ -5,9 +5,11 @@
 //! Runs with `PRAGMA foreign_keys = ON`, WAL journal mode on disk files, parameterized
 //! statements, and SQL aggregates for totals, account balances, and category spend.
 //!
-//! `reload` keeps every filtered row in memory for the grid. Its strings live in one arena
-//! that is reset on the next reload; rows borrow account and category names from the
-//! cached lists, and notes are not loaded with rows (`notesFor` reads one row's notes).
+//! `reload` keeps every filtered row in memory for the grid. Row strings live in one arena
+//! and the account/category strings in another, each reset when it is loaded again; rows
+//! borrow account and category names from the cached lists, and notes are not loaded with
+//! rows (`notesFor` reads one row's notes). `loadRows` and `adoptRows` let another Store,
+//! on its own connection and thread, run the rows query (see `RowLoader`).
 
 const std = @import("std");
 const lt = @import("lattice");
@@ -34,6 +36,7 @@ extern "c" fn sqlite3_prepare_v2(db: *sqlite3, zSql: [*]const u8, nByte: c_int, 
 extern "c" fn sqlite3_step(stmt: *sqlite3_stmt) c_int;
 extern "c" fn sqlite3_finalize(stmt: *sqlite3_stmt) c_int;
 extern "c" fn sqlite3_reset(stmt: *sqlite3_stmt) c_int;
+extern "c" fn sqlite3_interrupt(db: *sqlite3) void;
 extern "c" fn sqlite3_bind_int64(stmt: *sqlite3_stmt, idx: c_int, val: i64) c_int;
 extern "c" fn sqlite3_bind_text(stmt: *sqlite3_stmt, idx: c_int, text: [*]const u8, nByte: c_int, dtor: Destructor) c_int;
 extern "c" fn sqlite3_column_int64(stmt: *sqlite3_stmt, col: c_int) i64;
@@ -173,10 +176,17 @@ pub const Store = struct {
     gpa: std.mem.Allocator,
     db: ?*sqlite3 = null,
     path: []u8 = &.{},
-    /// Holds the strings of `accounts`, `categories` and `rows`; reset by each reload.
+    /// Holds the strings of `accounts` and `categories`; reset when they are loaded again.
     arena: std.heap.ArenaAllocator,
+    /// Holds the strings of `rows`; reset when rows are loaded again, swapped by `adoptRows`.
+    rows_arena: std.heap.ArenaAllocator,
     /// Backs the slice `notesFor` returns.
     notes_buf: std.ArrayList(u8) = .empty,
+    /// Account balances by account id. They cover all transactions whatever the filter, so
+    /// a reload sums them only after the data changed (`balances_valid` false): a mutation
+    /// through this store, or a commit by another connection.
+    balance_cache: std.AutoHashMapUnmanaged(i64, i64) = .empty,
+    balances_valid: bool = false,
     accounts: std.ArrayList(Account) = .empty,
     categories: std.ArrayList(Category) = .empty,
     rows: std.ArrayList(Transaction) = .empty,
@@ -190,7 +200,7 @@ pub const Store = struct {
     err_len: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator) Store {
-        return .{ .gpa = gpa, .arena = .init(gpa) };
+        return .{ .gpa = gpa, .arena = .init(gpa), .rows_arena = .init(gpa) };
     }
 
     pub fn deinit(self: *Store) void {
@@ -201,10 +211,13 @@ pub const Store = struct {
         self.account_names.deinit(self.gpa);
         self.category_names.deinit(self.gpa);
         self.notes_buf.deinit(self.gpa);
+        self.balance_cache.deinit(self.gpa);
         self.arena.deinit();
+        self.rows_arena.deinit();
     }
 
     pub fn close(self: *Store) void {
+        self.balances_valid = false;
         self.freeCaches();
         self.last_data_version = 0;
         if (self.db) |h| {
@@ -234,12 +247,30 @@ pub const Store = struct {
     }
 
     fn freeCaches(self: *Store) void {
+        self.freeLookups();
+        self.freeRows();
+    }
+
+    fn freeLookups(self: *Store) void {
         self.accounts.clearRetainingCapacity();
         self.categories.clearRetainingCapacity();
-        self.rows.clearRetainingCapacity();
         _ = self.arena.reset(.retain_capacity);
         self.account_names.clearRetainingCapacity();
         self.category_names.clearRetainingCapacity();
+    }
+
+    /// Drops the cached rows (keeping their memory for the next load).
+    pub fn freeRows(self: *Store) void {
+        self.rows.clearRetainingCapacity();
+        _ = self.rows_arena.reset(.retain_capacity);
+        self.summary = .{};
+    }
+
+    /// Makes a query running on this store's connection stop soon with an error. The one
+    /// Store call that is safe from another thread while this store is in use; the
+    /// connection must stay open meanwhile.
+    pub fn interrupt(self: *Store) void {
+        if (self.db) |h| sqlite3_interrupt(h);
     }
 
     fn execSql(self: *Store, sql: [:0]const u8) Error!void {
@@ -329,6 +360,7 @@ pub const Store = struct {
     /// Drops and recreates all ledger tables in the current database and seeds fresh sample
     /// data. Like `open`, loads only the account and category lists; call `reload` next.
     pub fn resetSampleData(self: *Store) Error!void {
+        self.balances_valid = false;
         try self.execSql(
             \\BEGIN TRANSACTION;
             \\DELETE FROM transactions;
@@ -345,6 +377,7 @@ pub const Store = struct {
     /// already existed) and optionally seeds sample data. Like `open`, loads only the account
     /// and category lists; call `reload` next.
     pub fn createNew(self: *Store, path: []const u8, seed: bool) Error!void {
+        self.balances_valid = false;
         try self.open(path, false);
         try self.execSql(
             \\BEGIN TRANSACTION;
@@ -479,6 +512,7 @@ pub const Store = struct {
     /// on a fresh file (`createNew(path, false)`); the in-memory caches are left empty, so
     /// call `reload` afterwards if this store is used further.
     pub fn generateBulk(self: *Store, opts: BulkOptions) Error!void {
+        self.balances_valid = false;
         if (try self.countAccounts() != 0) {
             self.setErr("generateBulk needs an empty database");
             return Error.InvalidInput;
@@ -621,9 +655,10 @@ pub const Store = struct {
     /// balances and the category totals for the filter's date range (or the latest month).
     fn loadLookups(self: *Store, filter: Filter, totals: bool) Error!void {
         const arena = self.arena.allocator();
-        // 1. Accounts with live SQL balance sums.
+        // 1. Accounts, with balances summed again only when the data changed.
         {
-            const stmt = try self.prepare(if (totals)
+            const sum_balances = totals and !self.balances_valid;
+            const stmt = try self.prepare(if (sum_balances)
                 \\SELECT a.id, a.name, a.kind, COALESCE(SUM(t.amount_cents), 0)
                 \\FROM accounts a
                 \\LEFT JOIN transactions t ON t.account_id = a.id
@@ -646,10 +681,20 @@ pub const Store = struct {
                     .id = sqlite3_column_int64(stmt, 0),
                     .name = name,
                     .kind = kind,
-                    .balance_cents = sqlite3_column_int64(stmt, 3),
+                    .balance_cents = if (sum_balances)
+                        sqlite3_column_int64(stmt, 3)
+                    else if (totals)
+                        self.balance_cache.get(sqlite3_column_int64(stmt, 0)) orelse 0
+                    else
+                        0,
                 });
             }
             for (self.accounts.items) |a| try self.account_names.append(self.gpa, a.name);
+            if (sum_balances) {
+                self.balance_cache.clearRetainingCapacity();
+                for (self.accounts.items) |a| try self.balance_cache.put(self.gpa, a.id, a.balance_cents);
+                self.balances_valid = true;
+            }
         }
 
         // 2. Categories with totals for the active date range (or the latest month when
@@ -720,15 +765,68 @@ pub const Store = struct {
     }
 
     /// Refreshes accounts (with live balances), categories (with spend/income totals),
-    /// filtered transactions, and the summary from SQLite. The summary is added up from
-    /// the loaded rows, which are all the matching ones; a store that loads only a window
-    /// of rows would need an SQL aggregate over the same filter instead.
+    /// filtered transactions, and the summary from SQLite.
     pub fn reload(self: *Store, filter: Filter) Error!void {
+        if (self.hasExternalChange()) self.balances_valid = false;
         self.freeCaches();
-        const arena = self.arena.allocator();
         try self.loadLookups(filter, true);
+        try self.loadRows(filter);
+        self.resolveNames();
+        self.syncDataVersion();
+    }
 
-        // 3. Build the WHERE clause for the filtered transactions.
+    /// Takes the rows and summary that `from` loaded (with `loadRows`, for `filter`) and
+    /// refreshes this store's accounts and categories for the same filter, as `reload`
+    /// would. `from` gets this store's old row buffers back, emptied, for its next load.
+    /// The two stores must be on the same database and not in use elsewhere meanwhile.
+    pub fn adoptRows(self: *Store, filter: Filter, from: *Store) Error!void {
+        if (self.hasExternalChange()) self.balances_valid = false;
+        self.freeLookups();
+        try self.loadLookups(filter, true);
+        std.mem.swap(std.ArrayList(Transaction), &self.rows, &from.rows);
+        std.mem.swap(std.heap.ArenaAllocator, &self.rows_arena, &from.rows_arena);
+        self.summary = from.summary;
+        from.freeRows();
+        self.resolveNames();
+        self.syncDataVersion();
+    }
+
+    /// Points each row's account and category names at this store's cached lists.
+    fn resolveNames(self: *Store) void {
+        // Few accounts and categories: a linear search per row beats hashing here, with
+        // the last match remembered since neighbouring rows often share them.
+        var acc: ?*const Account = null;
+        var cat: ?*const Category = null;
+        for (self.rows.items) |*r| {
+            if (acc == null or acc.?.id != r.account_id) {
+                acc = null;
+                for (self.accounts.items) |*a| if (a.id == r.account_id) {
+                    acc = a;
+                    break;
+                };
+            }
+            if (cat == null or cat.?.id != r.category_id) {
+                cat = null;
+                for (self.categories.items) |*c| if (c.id == r.category_id) {
+                    cat = c;
+                    break;
+                };
+            }
+            r.account_name = if (acc) |a| a.name else "";
+            r.category_name = if (cat) |c| c.name else "";
+        }
+    }
+
+    /// Loads the filtered transactions and their summary, replacing `rows`; account and
+    /// category names are left empty (`reload` and `adoptRows` fill them). The summary is
+    /// added up from the loaded rows, which are all the matching ones; a store that loads
+    /// only a window of rows would need an SQL aggregate over the same filter instead.
+    /// Fails with `SqliteStepFailed` (rows left empty) when `interrupt` stops it.
+    pub fn loadRows(self: *Store, filter: Filter) Error!void {
+        self.freeRows();
+        errdefer self.freeRows();
+        const arena = self.rows_arena.allocator();
+        // Build the WHERE clause for the filtered transactions.
         var where: std.ArrayList(u8) = .empty;
         defer where.deinit(self.gpa);
         try where.appendSlice(self.gpa, " WHERE 1=1");
@@ -760,7 +858,6 @@ pub const Store = struct {
             }
         }.apply;
 
-        // 3a. Filtered rows.
         {
             var sql: std.ArrayList(u8) = .empty;
             defer sql.deinit(self.gpa);
@@ -781,14 +878,6 @@ pub const Store = struct {
             defer _ = sqlite3_finalize(stmt);
             try bindFilter(self, stmt, filter, like_buf.items, &from_buf, &to_buf);
 
-            // Rows point at the cached account and category names instead of copying them.
-            var acc_names: std.AutoHashMapUnmanaged(i64, []const u8) = .empty;
-            defer acc_names.deinit(self.gpa);
-            for (self.accounts.items) |a| try acc_names.put(self.gpa, a.id, a.name);
-            var cat_names: std.AutoHashMapUnmanaged(i64, []const u8) = .empty;
-            defer cat_names.deinit(self.gpa);
-            for (self.categories.items) |c| try cat_names.put(self.gpa, c.id, c.name);
-
             var sum: Summary = .{};
             while (true) {
                 const rc = sqlite3_step(stmt);
@@ -799,16 +888,14 @@ pub const Store = struct {
                 }
                 const d = lt.datetime.parseDate(colText(stmt, 1), .iso, .{ .year = 2026, .month = 1, .day = 1 }) orelse lt.Date{ .year = 2026, .month = 1, .day = 1 };
                 const tm = lt.datetime.parseTime(colText(stmt, 2)) orelse lt.Time{ .hour = 0, .minute = 0 };
-                const account_id = sqlite3_column_int64(stmt, 3);
-                const category_id = sqlite3_column_int64(stmt, 4);
                 try self.rows.append(self.gpa, .{
                     .id = sqlite3_column_int64(stmt, 0),
                     .date = d,
                     .time = tm,
-                    .account_id = account_id,
-                    .account_name = acc_names.get(account_id) orelse "",
-                    .category_id = category_id,
-                    .category_name = cat_names.get(category_id) orelse "",
+                    .account_id = sqlite3_column_int64(stmt, 3),
+                    .account_name = "",
+                    .category_id = sqlite3_column_int64(stmt, 4),
+                    .category_name = "",
                     .is_income = sqlite3_column_int64(stmt, 5) != 0,
                     .payee = try arena.dupe(u8, colText(stmt, 6)),
                     .amount_cents = sqlite3_column_int64(stmt, 7),
@@ -822,8 +909,6 @@ pub const Store = struct {
             sum.net_cents = sum.income_cents - sum.expense_cents;
             self.summary = sum;
         }
-
-        self.syncDataVersion();
     }
 
     /// Reads one transaction's notes (rows do not carry them). The slice stays valid until
@@ -847,6 +932,7 @@ pub const Store = struct {
     // ------------------------------------------------------------ mutations
 
     pub fn insertTransaction(self: *Store, in: TransactionInput) Error!i64 {
+        self.balances_valid = false;
         const payee = std.mem.trim(u8, in.payee, &std.ascii.whitespace);
         if (payee.len == 0) {
             self.setErr("Payee cannot be empty");
@@ -877,6 +963,7 @@ pub const Store = struct {
     }
 
     pub fn updateTransaction(self: *Store, id: i64, in: TransactionInput) Error!void {
+        self.balances_valid = false;
         const payee = std.mem.trim(u8, in.payee, &std.ascii.whitespace);
         if (payee.len == 0) {
             self.setErr("Payee cannot be empty");
@@ -907,6 +994,7 @@ pub const Store = struct {
     }
 
     pub fn deleteTransaction(self: *Store, id: i64) Error!void {
+        self.balances_valid = false;
         const stmt = try self.prepare("DELETE FROM transactions WHERE id=?1");
         defer _ = sqlite3_finalize(stmt);
         try self.bindInt(stmt, 1, id);
@@ -917,6 +1005,7 @@ pub const Store = struct {
     }
 
     pub fn duplicateTransaction(self: *Store, id: i64) Error!i64 {
+        self.balances_valid = false;
         const stmt = try self.prepare(
             \\INSERT INTO transactions(tx_date, tx_time, account_id, category_id, payee, amount_cents, cleared, notes)
             \\SELECT tx_date, tx_time, account_id, category_id, payee, amount_cents, 0, notes
@@ -1137,6 +1226,27 @@ test "sqlite store: open, seed, CRUD, filter, aggregates, budgets, errors" {
     try st.reload(.{ .query = "Sushi" });
     try testing.expectEqual(@as(usize, 0), st.rows.items.len);
 
+    // Balances follow mutations but are not summed again for a filter change.
+    const checking_before = st.accounts.items[st.accountIndex(checking_id).?].balance_cents;
+    const extra = try st.insertTransaction(.{
+        .date = .{ .year = 2026, .month = 12, .day = 9 },
+        .time = .{ .hour = 9, .minute = 0 },
+        .account_id = checking_id,
+        .category_id = dining_id,
+        .payee = "Balance Check",
+        .amount_cents = -1234,
+        .cleared = true,
+        .notes = "",
+    });
+    try st.reload(.{ .query = "Balance Check" });
+    try testing.expectEqual(checking_before - 1234, st.accounts.items[st.accountIndex(checking_id).?].balance_cents);
+    try testing.expect(st.balances_valid);
+    try st.reload(.{});
+    try testing.expectEqual(checking_before - 1234, st.accounts.items[st.accountIndex(checking_id).?].balance_cents);
+    try st.deleteTransaction(extra);
+    try st.reload(.{});
+    try testing.expectEqual(checking_before, st.accounts.items[st.accountIndex(checking_id).?].balance_cents);
+
     // Budget update persists.
     try st.updateCategoryBudget(dining_id, 420_00);
     try st.reload(.{});
@@ -1208,6 +1318,8 @@ test "sqlite store: PRAGMA data_version detects commits from another connection"
         .cleared = false,
         .notes = "Added in counterpart app",
     });
+    const acc_idx = b.accountIndex(acc_id).?;
+    const b_balance = b.accounts.items[acc_idx].balance_cents;
     try a.reload(.{});
     try testing.expect(!a.hasExternalChange());
     try testing.expect(b.hasExternalChange());
@@ -1216,6 +1328,8 @@ test "sqlite store: PRAGMA data_version detects commits from another connection"
     try b.reload(.{});
     try testing.expect(!b.hasExternalChange());
     try testing.expect(b.rowIndexById(inserted) != null);
+    // B sums its balances again for A's commit.
+    try testing.expectEqual(b_balance - 1999, b.accounts.items[acc_idx].balance_cents);
 }
 
 test "sqlite store: generateBulk writes deterministic, date-ordered rows" {

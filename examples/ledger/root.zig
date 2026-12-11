@@ -2,6 +2,7 @@
 
 pub const db = @import("db.zig");
 pub const ui = @import("ui_helpers.zig");
+pub const row_loader = @import("row_loader.zig");
 
 pub const Store = db.Store;
 pub const Account = db.Account;
@@ -20,7 +21,9 @@ pub const initialDbPath = ui.initialDbPath;
 pub const BudgetDialog = ui.BudgetDialog;
 pub const DbWatcher = ui.DbWatcher;
 pub const Debounce = ui.Debounce;
+pub const RowLoader = row_loader.RowLoader;
 
 test {
     _ = db;
+    _ = row_loader;
 }
